@@ -17,8 +17,9 @@ Five checks, and the new version becomes the champion only if all of them pass:
 No check reads a label of a test day (21.01.2025 onwards). The test days are only for
 reporting the result (README, MLflow), never for a decision.
 """
-# Why a new gate (review point B3, 15.11.2026; design: gate_design.md, checked by a
-# second review on 17.11.2026). The old gate asked "is the whole 95 % interval of
+# Why a new gate (review point B3, 15.11.2026; designed in a note outside this
+# repository, checked by a second review on 17.11.2026; the rules are written down here
+# and in the README, training pipeline step 6). The old gate asked "is the whole 95 % interval of
 # (model - persistence) on all test days below 0?". It made a decision from the test
 # days, it could hardly fail (7 new days a week do not move an interval over 660 days),
 # and it never looked at the champion.
@@ -52,7 +53,7 @@ from lakegeneva.training import experiments, train  # row 3 and the walk-forward
 
 # --- Settings -----------------------------------------------------------------
 # All numbers were fixed from principles and from data before the test period, never
-# from a test day (gate_design.md, 17.11.2026).
+# from a test day (17.11.2026; each one is explained next to it below).
 # G2: how much worse than the champion the validation MAE may be: about 1 % of the
 # persistence MAE on the validation days (0.606 degC). With the same code and the same
 # old data the validation MAE does not change at all, so any increase comes from a

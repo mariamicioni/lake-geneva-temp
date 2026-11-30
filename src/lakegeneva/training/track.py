@@ -30,7 +30,7 @@ import pandas as pd  # the evaluation tables
 
 from lakegeneva.common import baselines, forecasting  # the frozen trend factor; the name of the model's output (a change)
 from lakegeneva.common.feature_store import git, is_proven  # runs git; is the data version proven?
-from lakegeneva.training import gate  # the four checks that decide about the alias
+from lakegeneva.training import gate  # the five checks (G1-G5) that decide about the alias
 
 # The MLflow experiment (a folder of runs) and the registered model.
 EXPERIMENT = "lake-geneva-temp"
@@ -201,7 +201,9 @@ def champion_info() -> dict | None:
     }
 
 
-def decide(version: str, checks: dict, error: str | None, target_met: bool, checked_against: str | None) -> bool:
+def decide(
+    version: str, checks: dict, error: str | None, target_met: bool, checked_against: str | None
+) -> tuple[bool, str | None]:
     """Write the result of the gate as tags of the version; move the alias if it passed.
 
     Returns (promoted?, error): the error can be new here (the champion changed).
