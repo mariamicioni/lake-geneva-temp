@@ -1,6 +1,7 @@
 """Tests for check_fresh.py: the row of the issue day D for the service evening S (MS2 review point A2)."""
 # How to run: `uv run pytest` (locally) - CI runs the same on every push.
 import datetime as dt
+import re  # finds a schedule line that is active, not inside a comment
 import sys
 from pathlib import Path
 
@@ -44,7 +45,9 @@ def test_the_service_evening_is_the_newest_scheduled_start_that_has_passed():
 def test_the_scheduled_start_is_the_one_of_the_daily_job():
     # If someone moves the cron of the daily job, the service evening must move with it.
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert f'cron: "0 {check_fresh.SCHEDULE_HOUR_UTC} * * *"' in workflow
+    # An active line, not only the text in a comment (review of 30.11.2026).
+    active = rf'^\s*- cron: "0 {check_fresh.SCHEDULE_HOUR_UTC} \* \* \*"\s*$'
+    assert re.search(active, workflow, re.MULTILINE)
 
 
 def test_on_time_when_the_issue_day_is_the_service_evening():

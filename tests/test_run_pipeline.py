@@ -154,7 +154,9 @@ def test_a_catch_up_run_later_in_the_night_runs_only_if_the_evening_is_not_on_ti
     # (11.-26.11.2026) the evening run came before BAFU had the readings of the day.
     workflow = WORKFLOW.read_text(encoding="utf-8")
     # Two schedules: the evening run and the catch-up run later in the night.
-    assert 'cron: "0 19 * * *"' in workflow and 'cron: "0 3 * * *"' in workflow
+    # Active lines, not only the text in a comment (review of 30.11.2026).
+    for cron in (r"0 19 \* \* \*", r"0 3 \* \* \*"):
+        assert re.search(rf'^\s*- cron: "{cron}"\s*$', workflow, re.MULTILINE), cron
     # The check runs in EVERY scheduled run and in a manual catch-up run: GitHub starts
     # both schedules hours late and in any order, so whichever comes second must see
     # that the first one was on time (review of 27.11.2026).

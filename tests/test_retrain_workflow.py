@@ -1,5 +1,6 @@
 """Checks of the weekly retrain workflow. GitHub cannot run here, so the file is read as text."""
 # How to run: `uv run pytest` (locally) - CI runs the same on every push.
+import re  # finds a schedule line that is active, not inside a comment
 from pathlib import Path
 
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "retrain.yml"
@@ -8,9 +9,11 @@ PROMOTE = Path(__file__).parent.parent / ".github" / "workflows" / "promote.yml"
 
 def test_retraining_is_scheduled_weekly_and_can_be_started_by_hand():
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    # The MS3 requirement: retraining starts on its own, not only by hand.
-    assert 'cron: "0 6 * * 1"' in workflow  # every Monday, 06:00 UTC
-    assert "workflow_dispatch:" in workflow
+    # The MS3 requirement: retraining starts on its own, not only by hand. An active line,
+    # not only the text: with the schedule commented out ("# - cron: ...") the old
+    # check of the text still passed (review of 30.11.2026).
+    assert re.search(r'^\s*- cron: "0 6 \* \* 1"\s*$', workflow, re.MULTILINE)  # every Monday, 06:00 UTC
+    assert re.search(r"^\s*workflow_dispatch:", workflow, re.MULTILINE)
 
 
 def test_retraining_reads_the_feature_store_and_runs_the_training_pipeline():

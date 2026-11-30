@@ -70,12 +70,25 @@ def test_fetch_bafu_gives_the_same_shape_as_existenz(monkeypatch):
         {"timestamp": "2025-10-09T09:03:20Z", "parameterName": "WT", "value": 18.4},
     ]}}}}
 
+    sent = []
+
     def fake_urlopen(request, timeout):
+        sent.append(request)
         return io.BytesIO(json.dumps(answer).encode())
 
     monkeypatch.setattr(ingest_water.urllib.request, "urlopen", fake_urlopen)
 
     readings = ingest_water.fetch_bafu(dt.date(2025, 10, 9), dt.date(2025, 10, 10))
+
+    # The request asks for the right thing: station 2606, temperature (WT) and flow (Q),
+    # and exactly the days asked for (review of 30.11.2026: a wrong station in the query
+    # passed every test, because the fake answer did not look at the request).
+    [request] = sent
+    query = json.loads(request.data)["query"]
+    assert 'station: {no: {_eq: "2606"}}' in query
+    assert 'parameterName: {_in: ["WT", "Q"]}' in query
+    assert 'timestamp: {_gte: "2025-10-09T00:00:00Z", _lt: "2025-10-10T00:00:00Z"}' in query
+    assert request.full_url == ingest_water.BAFU_API_URL and request.get_method() == "POST"
 
     # Same result as the existenz.ch test above: Unix time keys, existenz.ch names.
     assert readings == {
