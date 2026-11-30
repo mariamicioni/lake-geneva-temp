@@ -171,3 +171,22 @@ def test_a_catch_up_run_later_in_the_night_runs_only_if_the_evening_is_not_on_ti
     assert "fetch-depth: 0" in checkout
     # A manual run can be a catch-up run too (to try it), off by default.
     assert "catch_up:" in workflow and "type: boolean" in workflow and "default: false" in workflow
+
+
+def test_only_the_audit_copy_may_fail_without_turning_the_job_red():
+    # The newest forecast (audit copy) is not used by the model. Its download failed on
+    # 14.11, 23.11 and 30.11.2026 (Open-Meteo TLS timeouts) and turned the whole job red,
+    # although the data was stored. Now it may fail, but a warning records the gap.
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    job = workflow[workflow.index("  features:") :]
+    audit = job[job.index("- name: Save the newest forecast (audit copy)") :]
+    audit = audit[: audit.index("- name:", 1)]
+    assert "id: audit" in audit
+    assert "continue-on-error: true" in audit
+    warn = job[job.index("- name: Warn if the audit copy is missing") :]
+    warn = warn[: warn.index("- name:", 1)]
+    assert "if: always() && steps.audit.outcome == 'failure'" in warn
+    assert "::warning title=Audit copy missing::" in warn
+    # It is the only step that may fail quietly: the downloads and steps the model
+    # needs still turn the job red.
+    assert job.count("continue-on-error: true") == 1

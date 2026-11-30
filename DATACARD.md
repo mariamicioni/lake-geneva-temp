@@ -32,7 +32,7 @@ What is in the data, in which units, and what happens with gaps. (Recommended in
 | `bafu_2606_daily_<start>_to_<end>.csv` | BAFU daily means (days in UTC+1 all year) | day | `date` | `ingest_bafu.py` (context only, not used by the features) |
 | `weather_geneva_prev2_<start>_to_<end>.csv` | Open-Meteo Previous Runs: for every hour the forecast made 48 hours earlier (`*_previous_day2`) | hour | `time_utc` (older files: `time_local`, see "Time") | `ingest_weather_runs.py` |
 | `weather_geneva_single06_<start>_to_<end>.csv` | Open-Meteo Single Runs: the ECMWF IFS run started at 06:00 UTC on each day, 48 hours | run and hour | `run_utc`, `time_utc` | `ingest_weather_single.py` (for a comparison in MS3, not a feature yet) |
-| `weather_geneva_fetched_<date>.csv` | Open-Meteo Forecast API: the newest forecast at the download | hour (72) | `time_utc` (older files: `time_local`) | `ingest_weather.py` (audit copy, never a feature: downloaded after 18:00) |
+| `weather_geneva_fetched_<date>.csv` | Open-Meteo Forecast API: the newest forecast at the download | hour (72) | `time_utc` (older files: `time_local`) | `ingest_weather.py` (audit copy, never a feature: downloaded after 18:00; a night can be missing, with a warning in the run, if the download failed) |
 | `bafu_2606_2026-09-29.csv`, `.json` | the first test download (29.09.2026) | | | not used |
 
 Units in the raw files: `water_temp_c` °C, `flow_m3s` m³/s, `temperature_2m` °C, `sunshine_duration` seconds of sun in the hour (0-3600), `wind_speed_10m` km/h, `wind_direction_10m` degrees the wind comes from (0 = north, 90 = east, 225 = south-west). A missing value is an empty cell, never 0.

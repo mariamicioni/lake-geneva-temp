@@ -166,9 +166,22 @@ jobs:
       - name: Download the 48-hour-old forecasts
         if: always() && steps.pull.outcome == 'success'
         run: uv run --locked --no-dev python src/lakegeneva/features/ingest_weather_runs.py --out data/raw
+      #    The audit copy is not used by the model. If its download still fails after
+      #    the 3 tries of the script (Open-Meteo did not answer the TLS handshake on
+      #    14.11, 23.11 and 30.11.2026, at night), the job goes on and stays green, but
+      #    the next step leaves a warning in the run summary, so the gap is not silent
+      #    ("retry, then record the failure, no silent data loss": Block 3 lecture,
+      #    error handling, F. Bär [12]). This night's audit copy is then missing for
+      #    good: the newest forecast of a past night cannot be downloaded again. A
+      #    failed download of the data the model uses still turns the job red.
       - name: Save the newest forecast (audit copy)
+        id: audit
         if: always() && steps.pull.outcome == 'success'
+        continue-on-error: true
         run: uv run --locked --no-dev python src/lakegeneva/features/ingest_weather.py --out data/raw
+      - name: Warn if the audit copy is missing
+        if: always() && steps.audit.outcome == 'failure'
+        run: echo "::warning title=Audit copy missing::The newest forecast could not be saved tonight (see the step above). The model does not use it; the other data is stored as usual."
       # The forecast of the ECMWF run started at 06:00 UTC (published before 18:00),
       # for the comparison with the 48-hour-old forecast in MS3; the runs of the
       # last 7 days, so a missed day is filled in.
