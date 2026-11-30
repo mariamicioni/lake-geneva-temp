@@ -15,6 +15,11 @@ test of train.py:
 Every difference that the README names comes with its 95 % interval, from the same
 bootstrap as the baselines, so every number of the README can be repeated.
 
+Questions 1-4 look back at the test days. They informed three choices (retrain weekly,
+train on all earlier rows, keep the 48-hour-old forecast), so they are no clean test of
+those choices; the README part "Which choices used the test days" says which ones also
+have validation-only evidence. Question 5 decides on the validation year.
+
     python src/lakegeneva/training/experiments.py
 """
 # Based on the MLOps HS26 SW09 lecture (Efficiency Techniques), "Your pipeline"
