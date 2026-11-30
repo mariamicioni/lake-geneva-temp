@@ -6,11 +6,14 @@ test of train.py:
 
 1. Ladder: from the cheapest forecast to the full model, with error and training time.
 2. Data: train only on the last 4, 6 or 12 months instead of all earlier rows.
-3. Retrain: a new model every day, every week, every month or only once.
+3. Retrain: a new model every day, every week, every month or only once, on the test
+   days and on the validation year.
 4. Forecast: the 48-hour-old forecast (the features now) against the forecast of the
    06:00 UTC model run of the same day (a promise of the MS2 summary).
 5. Weather point: Geneva against a point on the open lake (only with --lake-point,
    it downloads the lake's forecast; MS2 review point B2).
+6. Season: the error of each month, and the winter months December to February, on
+   the validation year and on the test days (review of 30.11.2026).
 
 Every difference that the README names comes with its 95 % interval, from the same
 bootstrap as the baselines, so every number of the README can be repeated.
@@ -18,7 +21,8 @@ bootstrap as the baselines, so every number of the README can be repeated.
 Questions 1-4 look back at the test days. They informed three choices (retrain weekly,
 train on all earlier rows, keep the 48-hour-old forecast), so they are no clean test of
 those choices; the README part "Which choices used the test days" says which ones also
-have validation-only evidence. Question 5 decides on the validation year.
+have validation-only evidence (question 3 prints it for the weekly retrain). Question 5
+decides on the validation year. Question 6 only reports: it changes no setting.
 
     python src/lakegeneva/training/experiments.py
 """
@@ -49,18 +53,34 @@ WINDOWS = {"last 4 months": 120, "last 6 months": 182, "last 12 months": 365, "a
 RETRAIN = {"every day": 1, "every week": 7, "every month": 30, "only once": 100_000}
 # How many times one fit is timed; the median ignores a single slow run.
 TIMING_REPEATS = 5
+# The winter months of question 6, by the day that is forecast (tomorrow).
+WINTER_MONTHS = [12, 1, 2]
+
+
+def forecast_month_in(days: pd.DatetimeIndex, months: list[int]) -> np.ndarray:
+    """Yes/no for each issue day: is the day that is forecast (the next day) in one of `months`?"""
+    # By the day that is forecast, as the Oct-Jan window of train.py: the forecast made
+    # on 31 January is for 1 February.
+    return np.asarray((days + pd.Timedelta(days=1)).month.isin(months))
 
 
 def scores(rows: pd.DataFrame, forecast: pd.Series, days: Iterable[pd.Timestamp]) -> dict:
-    """MAE on all test days and on the big-change days (°C). Every day in `days` needs a forecast."""
+    """MAE on all test days, on the big-change days and in October to January (°C).
+
+    Every day in `days` needs a forecast.
+    """
     # The same rule as train.evaluate(): a missing forecast (NaN, or a day that is not
     # there) must stop the experiment instead of quietly dropping out of the mean. This
     # script makes the tables of the README (found in a review on 20.11.2026).
     train.check_every_day_forecast(forecast, days)
     big = baselines.big_change_days(rows.loc[forecast.index])
+    # October to January too: the README table shows it for every rung since the
+    # review of 30.11.2026 (before, only MLflow had the model's number).
+    oct_jan = forecast_month_in(forecast.index, [10, 11, 12, 1])
     return {
         "test MAE": train.mae(rows, forecast),
         "change > 0.8 MAE": train.mae(rows, forecast[big.to_numpy()]),
+        "Oct-Jan MAE": train.mae(rows, forecast[oct_jan]),
     }
 
 
@@ -70,7 +90,7 @@ def windows_of(part: pd.DataFrame) -> dict:
         "all test days": np.ones(len(part), dtype=bool),
         "change > 0.8": baselines.big_change_days(part).to_numpy(),
         # October to January by the day that is forecast (tomorrow), as in train.py.
-        "Oct-Jan": (part.index + pd.Timedelta(days=1)).month.isin([10, 11, 12, 1]),
+        "Oct-Jan": forecast_month_in(part.index, [10, 11, 12, 1]),
     }
 
 
@@ -199,11 +219,36 @@ def learning_curve(rows: pd.DataFrame, test_days: pd.DatetimeIndex, alpha: float
 
 
 def retrain_replay(rows: pd.DataFrame, test_days: pd.DatetimeIndex, alpha: float) -> pd.DataFrame:
-    """Question 3: the full model retrained less often, on the same test days."""
-    result = {}
+    """Question 3: the full model retrained less often, on the same test days and on the validation year."""
+    # The validation year too, because the choice "every week" rests on it: the test
+    # days only look back (README, "Which choices used the test days"). Before, the
+    # validation numbers of the README came from a script outside the repository
+    # (review of 30.11.2026). Each setting is compared with a new model every day on the
+    # same validation forecasts, with the 95 % interval.
+    validation = baselines.validation_days(rows).index
+    result, validation_errors = {}, {}
     for name, every in RETRAIN.items():
         forecast = train.walk_forward(rows, train.FEATURES_FULL, alpha, test_days, retrain_every=every)
-        result[name] = scores(rows, forecast, test_days)
+        on_validation = train.walk_forward(rows, train.FEATURES_FULL, alpha, validation, retrain_every=every)
+        validation_errors[name] = (on_validation - rows.loc[on_validation.index, features.LABEL]).abs()
+        big = baselines.big_change_days(rows.loc[on_validation.index]).to_numpy()
+        result[name] = scores(rows, forecast, test_days) | {
+            # The first validation days have no forecast (fewer than 90 earlier rows).
+            "validation forecasts": len(on_validation),
+            "validation MAE": validation_errors[name].mean(),
+            "validation change > 0.8 MAE": validation_errors[name][big].mean(),
+        }
+    # Every setting starts with its first model on the same day, so all have the same
+    # validation forecasts; the check stops the script if that ever changes.
+    daily = validation_errors["every day"]
+    for name, errors in validation_errors.items():
+        train.check_every_day_forecast(errors, daily.index)
+        row = difference(errors.reindex(daily.index), daily, np.ones(len(daily), dtype=bool))
+        result[name] |= {
+            "validation - every day": row.get("diff", np.nan),
+            "ci_low": row.get("ci_low", np.nan),
+            "ci_high": row.get("ci_high", np.nan),
+        }
     return pd.DataFrame(result).T
 
 
@@ -322,6 +367,48 @@ def lake_point_comparison(rows: pd.DataFrame, lake: pd.DataFrame) -> tuple[pd.Da
     return pd.DataFrame(result).T, pd.DataFrame(differences).T
 
 
+def season(rows: pd.DataFrame, test_days: pd.DatetimeIndex, alphas: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Question 6: the error of each month, and the winter months December to February.
+
+    On the validation year and on the test days, by the month of the day that is
+    forecast. Returns the MAE of persistence and of the two models in each month, and
+    the differences between them in the winter months with their 95 % intervals.
+    Only a report: no setting is chosen here.
+    """
+    # Why (review of 30.11.2026, from the public test forecasts of version 6): one
+    # average over all days hides the winter. From December to February the lake
+    # changes little from one day to the next, and plain persistence is hard to beat
+    # there. The validation year is shown next to the test days, so that a plan for
+    # MS4 can be decided on the validation year, not on the test days.
+    periods = {"validation year": baselines.validation_days(rows).index, "test days": test_days}
+    months, winter = [], {}
+    for period, days in periods.items():
+        full = train.walk_forward(rows, train.FEATURES_FULL, alphas["full"], days)
+        water = train.walk_forward(rows, train.FEATURE_SETS["water_only"], alphas["water_only"], days)
+        # Every test day needs a forecast. On the validation year the first days have
+        # none (fewer than 90 earlier rows); all three are scored on the same days.
+        if period == "test days":
+            train.check_every_day_forecast(full, days)
+        scored = full.index
+        train.check_every_day_forecast(water, scored)
+        part = rows.loc[scored]
+        errors = {
+            "persistence": (baselines.persistence(part) - part[features.LABEL]).abs(),
+            "water only": (water.reindex(scored) - part[features.LABEL]).abs(),
+            "all features": (full - part[features.LABEL]).abs(),
+        }
+        # One row per month of the day that is forecast: the number of days and the MAE of each.
+        month = (scored + pd.Timedelta(days=1)).to_period("M").rename("forecast month")
+        table = pd.DataFrame(errors).groupby(month).mean()
+        table.insert(0, "days", pd.DataFrame(errors).groupby(month).size())
+        table.insert(0, "period", period)
+        months.append(table)
+        in_winter = forecast_month_in(scored, WINTER_MONTHS)
+        for a, b in (("all features", "persistence"), ("water only", "persistence"), ("all features", "water only")):
+            winter[f"{a} - {b}, {period}"] = difference(errors[a], errors[b], in_winter)
+    return pd.concat(months), pd.DataFrame(winter).T
+
+
 def main() -> None:
     # Command-line options; __doc__ (the text at the top) becomes the --help text.
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -357,8 +444,9 @@ def main() -> None:
     print(intervals(rows, test_days, alphas).round(3).to_string())
     print("\n2 Data: the full model trained on less data")
     print(learning_curve(rows, test_days, alphas["full"]).round(3).to_string())
-    print("\n3 Retrain: the full model retrained less often")
-    print(retrain_replay(rows, test_days, alphas["full"]).round(3).to_string())
+    print("\n3 Retrain: the full model retrained less often (validation: the validation year; 4 decimals)")
+    # 4 decimals: on the validation year every day and every week differ only there.
+    print(retrain_replay(rows, test_days, alphas["full"]).round(4).to_string())
     print("\n4 Forecast: the 48-hour-old forecast against the 06:00 UTC run of the same day")
     single = features.single_run_weather_features(features.load_single_runs(args.raw))
     comparison, differences = forecast_comparison(rows, single)
@@ -377,6 +465,11 @@ def main() -> None:
             " the validation year decides, the test days are only reported"
         )
         print(differences.round(3).to_string())
+    print("\n6 Season: the MAE in each month of the day that is forecast (only reported)")
+    months, winter = season(rows, test_days, alphas)
+    print(months.round(3).to_string())
+    print("\n  December to February (a - b, below 0: a is better) with 95 % intervals")
+    print(winter.round(3).to_string())
 
 
 # Runs main() only when the file is started as a script, not when it is imported

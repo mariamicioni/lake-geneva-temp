@@ -146,6 +146,63 @@ def test_learning_curve_and_retrain_cover_every_setting(small):
     # A new model every day is the walk-forward test of train.py itself.
     daily = train.walk_forward(rows, train.FEATURES_FULL, 0.1, test_days)
     assert replay.loc["every day", "test MAE"] == pytest.approx(train.mae(rows, daily))
+    # The October-January column is the same forecast on the days whose next day is
+    # in October to January (review of 30.11.2026).
+    oct_jan = experiments.forecast_month_in(daily.index, [10, 11, 12, 1])
+    assert replay.loc["every day", "Oct-Jan MAE"] == pytest.approx(train.mae(rows, daily[oct_jan]))
+
+
+def test_retrain_replay_also_scores_the_validation_year_without_test_labels(small):
+    rows, test_days = small
+
+    replay = experiments.retrain_replay(rows, test_days, 0.1)
+
+    # The validation numbers of "weekly is enough" are the walk-forward test on the
+    # validation days (review of 30.11.2026: before, no code of the repository printed them).
+    validation = baselines.validation_days(rows).index
+    daily = train.walk_forward(rows, train.FEATURES_FULL, 0.1, validation)
+    weekly = train.walk_forward(rows, train.FEATURES_FULL, 0.1, validation, retrain_every=7)
+    assert replay.loc["every day", "validation forecasts"] == len(daily)
+    assert replay.loc["every day", "validation MAE"] == pytest.approx(train.mae(rows, daily))
+    assert replay.loc["every week", "validation MAE"] == pytest.approx(train.mae(rows, weekly))
+    assert replay.loc["every week", "validation - every day"] == pytest.approx(
+        train.mae(rows, weekly) - train.mae(rows, daily)
+    )
+    assert replay.loc["every day", "validation - every day"] == 0
+    # No label of a test day reaches a validation number: change all of them wildly.
+    changed = rows.copy()
+    changed.loc[test_days, features.LABEL] += 100
+    again = experiments.retrain_replay(changed, test_days, 0.1)
+    columns = ["validation forecasts", "validation MAE", "validation change > 0.8 MAE", "validation - every day"]
+    pd.testing.assert_frame_equal(again[columns], replay[columns])
+
+
+def test_season_scores_each_month_and_the_winter_on_the_same_days(small):
+    rows, test_days = small
+    alphas = {"full": 0.1, "water_only": 0.1}
+
+    months, winter = experiments.season(rows, test_days, alphas)
+
+    # Every test day counts once, in the month of the day that is forecast.
+    on_test = months[months["period"] == "test days"]
+    assert on_test["days"].sum() == len(test_days)
+    # The winter difference of the model to persistence: the two MAEs on the test days
+    # whose next day is in December to February.
+    full = train.walk_forward(rows, train.FEATURES_FULL, 0.1, test_days)
+    in_winter = experiments.forecast_month_in(test_days, experiments.WINTER_MONTHS)
+    expected = train.mae(rows, full[in_winter]) - train.mae(rows, rows.loc[test_days[in_winter], "water_last"])
+    row = winter.loc["all features - persistence, test days"]
+    assert row["days"] == in_winter.sum()
+    assert row["diff"] == pytest.approx(expected)
+    # The months of one period are the mean of their days: February of the test days.
+    february = on_test.loc[pd.Period("2025-02", "M")]
+    in_february = (test_days + pd.Timedelta(days=1)).to_period("M") == pd.Period("2025-02", "M")
+    assert february["days"] == in_february.sum()
+    assert february["all features"] == pytest.approx(train.mae(rows, full[in_february]))
+    # The validation year is scored on its days with a forecast, the same days for all three.
+    on_validation = months[months["period"] == "validation year"]
+    validation_forecasts = train.walk_forward(rows, train.FEATURES_FULL, 0.1, baselines.validation_days(rows).index)
+    assert on_validation["days"].sum() == len(validation_forecasts)
 
 
 def test_a_lake_point_with_the_same_weather_scores_the_same(small, monkeypatch):
