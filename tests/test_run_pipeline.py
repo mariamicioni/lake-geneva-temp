@@ -60,6 +60,25 @@ def test_a_failed_step_stops_the_run(monkeypatch):
     assert ran == [ingest_water]
 
 
+@pytest.mark.parametrize("problem", [OSError("TLS handshake timed out"), SystemExit("The API returned no forecast values.")])
+def test_a_failed_audit_copy_warns_and_the_run_goes_on(monkeypatch, capsys, problem):
+    # The newest forecast is only an audit copy: as in the daily job, its failure is a
+    # warning, and the table is still built (review of 30.11.2026).
+    ran = record_steps(monkeypatch)
+
+    def fail():
+        raise problem
+
+    monkeypatch.setattr(ingest_weather, "main", fail)
+
+    run_pipeline.main()
+
+    assert ran == [ingest_water, ingest_weather_runs, ingest_weather_single, build_features]
+    assert "WARNING: lakegeneva.features.ingest_weather failed" in capsys.readouterr().out
+    # Only this step: every other one still stops the run (test above).
+    assert run_pipeline.OPTIONAL_STEPS == (ingest_weather,)
+
+
 def test_help_stops_before_anything_is_downloaded(monkeypatch):
     # CI starts "run_pipeline --help" in the image: it must not call the APIs.
     ran = record_steps(monkeypatch)

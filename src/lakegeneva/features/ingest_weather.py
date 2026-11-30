@@ -73,6 +73,13 @@ def main() -> None:
     # was really available before the 18:00 cutoff.
     now = dt.datetime.now(dt.UTC)
     hourly = fetch()
+    # An answer without hours, or with only empty values, must not become a file: the
+    # step would stay green with "Saved 0 forecast hours" and a file with only a header,
+    # and the workflow's warning "Audit copy missing" would not appear (found in a review
+    # on 30.11.2026). The same rule as in ingest_weather_runs.py. SystemExit stops the
+    # script with an error, so the workflow shows the warning.
+    if not hourly.get("time") or not any(value is not None for v in VARIABLES for value in hourly.get(v, [])):
+        raise SystemExit("The API returned no forecast values.")
 
     # One file per run, e.g. weather_geneva_fetched_2026-10-20.csv. A second run on the
     # same day gets its own file (see common/raw_files.py): this forecast can never be

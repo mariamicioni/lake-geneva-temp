@@ -27,6 +27,11 @@ from lakegeneva.features import (
 # The same order as in the daily job; tests/test_run_pipeline.py checks that the two
 # stay the same. The table comes last: it is built from the files just downloaded.
 STEPS = (ingest_water, ingest_weather_runs, ingest_weather, ingest_weather_single, build_features)
+# The steps the model does not need: the newest forecast is only an audit copy. As in
+# the daily job (feature-pipeline.yml: continue-on-error and a warning), its failure is
+# reported but does not stop the run (review of 30.11.2026: here it stopped everything,
+# in the job only that step failed).
+OPTIONAL_STEPS = (ingest_weather,)
 
 
 def main() -> None:
@@ -39,8 +44,15 @@ def main() -> None:
     # So all steps use their defaults: the last 7 days, the folder data/raw and the
     # table data/features/features.parquet. These paths start from the current folder.
     for step in STEPS:
-        # An error is not caught here: Python stops, and the exit code says that the
-        # run failed. So no table is built from incomplete downloads.
+        if step in OPTIONAL_STEPS:
+            # SystemExit too: the scripts stop with it when an answer is empty.
+            try:
+                step.main()
+            except (Exception, SystemExit) as problem:
+                print(f"WARNING: {step.__name__} failed ({problem}). The model does not use it; the run goes on.", flush=True)
+            continue
+        # Any other error is not caught here: Python stops, and the exit code says that
+        # the run failed. So no table is built from incomplete downloads.
         step.main()
 
 
