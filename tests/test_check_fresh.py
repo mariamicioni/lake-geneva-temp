@@ -10,6 +10,7 @@ import pytest
 
 from lakegeneva.common import features
 from lakegeneva.features import check_fresh
+from tests.workflow_yaml import crons  # the schedule as GitHub reads it
 
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "feature-pipeline.yml"
 EVENING = dt.date(2026, 11, 25)  # the service evening S of most tests
@@ -48,6 +49,8 @@ def test_the_scheduled_start_is_the_one_of_the_daily_job():
     # An active line, not only the text in a comment (review of 30.11.2026).
     active = rf'^\s*- cron: "0 {check_fresh.SCHEDULE_HOUR_UTC} \* \* \*"\s*$'
     assert re.search(active, workflow, re.MULTILINE)
+    # And under on: schedule: when read as YAML, the way GitHub reads it (review of 01.12.2026).
+    assert f"0 {check_fresh.SCHEDULE_HOUR_UTC} * * *" in crons(WORKFLOW)
 
 
 def test_on_time_when_the_issue_day_is_the_service_evening():

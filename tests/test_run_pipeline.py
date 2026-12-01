@@ -16,6 +16,7 @@ from lakegeneva.features import (
     ingest_weather_single,
     run_pipeline,
 )
+from tests.workflow_yaml import crons  # the schedule as GitHub reads it
 
 ALL_STEPS = [ingest_water, ingest_weather_runs, ingest_weather, ingest_weather_single, build_features]
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "feature-pipeline.yml"
@@ -157,6 +158,8 @@ def test_a_catch_up_run_later_in_the_night_runs_only_if_the_evening_is_not_on_ti
     # Active lines, not only the text in a comment (review of 30.11.2026).
     for cron in (r"0 19 \* \* \*", r"0 3 \* \* \*"):
         assert re.search(rf'^\s*- cron: "{cron}"\s*$', workflow, re.MULTILINE), cron
+    # And under on: schedule: when read as YAML, the way GitHub reads it (review of 01.12.2026).
+    assert crons(WORKFLOW) == ["0 19 * * *", "0 3 * * *"]
     # The check runs in EVERY scheduled run and in a manual catch-up run: GitHub starts
     # both schedules hours late and in any order, so whichever comes second must see
     # that the first one was on time (review of 27.11.2026).

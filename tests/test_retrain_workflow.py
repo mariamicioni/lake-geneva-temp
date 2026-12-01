@@ -3,6 +3,8 @@
 import re  # finds a schedule line that is active, not inside a comment
 from pathlib import Path
 
+from tests.workflow_yaml import crons  # the schedule as GitHub reads it
+
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "retrain.yml"
 PROMOTE = Path(__file__).parent.parent / ".github" / "workflows" / "promote.yml"
 
@@ -13,6 +15,9 @@ def test_retraining_is_scheduled_weekly_and_can_be_started_by_hand():
     # not only the text: with the schedule commented out ("# - cron: ...") the old
     # check of the text still passed (review of 30.11.2026).
     assert re.search(r'^\s*- cron: "0 6 \* \* 1"\s*$', workflow, re.MULTILINE)  # every Monday, 06:00 UTC
+    # And read as YAML, the way GitHub reads it: the time must be under on: schedule:
+    # (a misspelled key passed the text check above; review of 01.12.2026).
+    assert crons(WORKFLOW) == ["0 6 * * 1"]
     assert re.search(r"^\s*workflow_dispatch:", workflow, re.MULTILINE)
 
 
@@ -78,6 +83,7 @@ def test_a_promotion_by_hand_waits_for_a_running_retrain():
     assert 'group: retrain' in retrain and 'group: retrain' in promote
     # Started by hand only, with the version as an input; only from the main branch.
     assert "workflow_dispatch:" in promote and "schedule:" not in promote
+    assert crons(PROMOTE) == []
     assert "if: github.ref == 'refs/heads/main'" in promote
     # The typed version reaches the command through an environment variable, never
     # written into the command itself (no script injection) ...
