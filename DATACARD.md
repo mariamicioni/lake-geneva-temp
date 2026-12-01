@@ -1,6 +1,6 @@
 # Data card: Lake Geneva Temperature Forecast
 
-What is in the data, in which units, and what happens with gaps. (Recommended in the MLOps HS26 Block 1 lecture: "document column names, dtypes and missing-value handling in a DATACARD.md".) First written on 27.10.2026, updated for MS3 until 01.12.2026.
+What is in the data, in which units, and what happens with gaps. (Recommended in the MLOps HS26 Block 1 lecture: "document column names, dtypes and missing-value handling in a DATACARD.md".) First written on 27.10.2026, updated for MS3 until 01.12.2026. Data types in `features.parquet`: the index `date` is a date (datetime64), the two reading counts are whole numbers (int64), the ten features and the label are decimal numbers (float64).
 
 ## The feature table
 - **File:** `data/features/features.parquet` (Parquet, versioned with DVC), built by `src/lakegeneva/features/build_features.py` with the shared definition in `src/lakegeneva/common/features.py`.
@@ -13,7 +13,7 @@ What is in the data, in which units, and what happens with gaps. (Recommended in
 | `water_mean_d0` | °C | mean water temperature of D from 00:00 to 18:00 | yes | fewer than 90 of the 108 readings before 18:00 |
 | `water_last` | °C | the last reading before 18:00 (also the persistence baseline) | yes | as above |
 | `water_mean_3d` | °C | mean of all readings of D-2 and D-1 (whole days) and of D until 18:00 | yes | as above, or no readings on D-1 or D-2 |
-| `water_trend_3d` | °C | `water_mean_d0` of D minus `water_mean_d0` of D-3 (the same hours on both days) | yes | the rule above fails on D or D-3 |
+| `water_trend_3d` | °C | `water_mean_d0` of D minus `water_mean_d0` of D-3 (the same hours on both days) | yes | fewer than 90 readings before 18:00 on D or on D-3 |
 | `flow_mean_d0` | m³/s | mean discharge of D until 18:00 | yes | as for `water_mean_d0`, or no discharge reading before 18:00 |
 | `air_temp_fc_d1` | °C | mean air temperature of D+1, from the 48-hour-old forecast | yes (made at least 48 h before) | fewer than 20 complete forecast hours for D+1 |
 | `sunshine_fc_d1` | h | hours of sunshine of D+1 (hourly seconds summed, / 3600) | yes | as above |
