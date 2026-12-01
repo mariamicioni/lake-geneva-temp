@@ -1,6 +1,6 @@
 # Data card: Lake Geneva Temperature Forecast
 
-What is in the data, in which units, and what happens with gaps. (Recommended in the MLOps HS26 Block 1 lecture: "document column names, dtypes and missing-value handling in a DATACARD.md".) State of 27.10.2026.
+What is in the data, in which units, and what happens with gaps. (Recommended in the MLOps HS26 Block 1 lecture: "document column names, dtypes and missing-value handling in a DATACARD.md".) First written on 27.10.2026, updated for MS3 until 01.12.2026.
 
 ## The feature table
 - **File:** `data/features/features.parquet` (Parquet, versioned with DVC), built by `src/lakegeneva/features/build_features.py` with the shared definition in `src/lakegeneva/common/features.py`.
