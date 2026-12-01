@@ -1,5 +1,7 @@
 """Tests for the training experiments (ladder, data, retrain). Small fake tables, no internet."""
 # How to run: `uv run pytest` (locally) - CI runs the same on every push.
+import sys  # sys.argv: the command line that main() reads
+
 import numpy as np  # np.nan: a forecast that is not a number
 import pandas as pd
 import pytest
@@ -175,6 +177,24 @@ def test_retrain_replay_also_scores_the_validation_year_without_test_labels(smal
     again = experiments.retrain_replay(changed, test_days, 0.1)
     columns = ["validation forecasts", "validation MAE", "validation change > 0.8 MAE", "validation - every day"]
     pd.testing.assert_frame_equal(again[columns], replay[columns])
+
+
+def test_without_the_06_utc_files_only_question_4_is_skipped(small, monkeypatch, capsys, tmp_path):
+    rows, _ = small
+    # The no-key rebuild of the README has no files of the 06:00 UTC runs. Before, the
+    # script stopped at question 4 and never reached question 6 (review of 01.12.2026).
+    data = {"data_requested": "fake", "data_tag": "none", "data_md5": "none", "data_matches_dvc": "unknown"}
+    monkeypatch.setattr(experiments.feature_store, "load_features", lambda version, path: (rows, data))
+    monkeypatch.setattr(sys, "argv", ["experiments.py", "--raw", str(tmp_path)])  # an empty folder
+
+    experiments.main()
+
+    printed = capsys.readouterr().out
+    assert "skipped: No single-run files" in printed
+    # The questions before and after it still run.
+    assert "3 Retrain" in printed
+    assert "6 Season" in printed
+    assert "December to February" in printed
 
 
 def test_season_scores_each_month_and_the_winter_on_the_same_days(small):

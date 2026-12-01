@@ -448,11 +448,20 @@ def main() -> None:
     # 4 decimals: on the validation year every day and every week differ only there.
     print(retrain_replay(rows, test_days, alphas["full"]).round(4).to_string())
     print("\n4 Forecast: the 48-hour-old forecast against the 06:00 UTC run of the same day")
-    single = features.single_run_weather_features(features.load_single_runs(args.raw))
-    comparison, differences = forecast_comparison(rows, single)
-    print(comparison.round(3).to_string())
-    print("\n  06:00 UTC run - 48-hour-old forecast (below 0: the fresher one is better) with 95 % intervals")
-    print(differences.round(3).to_string())
+    # The 06:00 UTC runs are raw files, not part of the feature store. Without them (for
+    # example after the no-key rebuild of the README) question 4 is skipped and the other
+    # questions still run (found in the review of 01.12.2026: before, the script stopped
+    # here, so question 6 was never reached).
+    try:
+        single_runs = features.load_single_runs(args.raw)
+    except FileNotFoundError as error:
+        print(f"  skipped: {error}. Get them with ingest_weather_single.py (README, How to run).")
+    else:
+        single = features.single_run_weather_features(single_runs)
+        comparison, differences = forecast_comparison(rows, single)
+        print(comparison.round(3).to_string())
+        print("\n  06:00 UTC run - 48-hour-old forecast (below 0: the fresher one is better) with 95 % intervals")
+        print(differences.round(3).to_string())
     if args.lake_point:
         print(f"\n5 Weather point: Geneva against a point on the lake ({location.LAKE_LATITUDE} N, {location.LAKE_LONGITUDE} E)")
         # One day before the first row (for the night hours of the first day) up to tomorrow.
