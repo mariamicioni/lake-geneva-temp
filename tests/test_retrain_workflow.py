@@ -21,8 +21,15 @@ def test_retraining_is_scheduled_weekly_and_can_be_started_by_hand():
     assert re.search(r"^\s*workflow_dispatch:", workflow, re.MULTILINE)
 
 
+def active(workflow: str) -> str:
+    """The workflow without its comment lines: a step that is commented out does not run."""
+    # Before, the tests searched the whole text, so a step that was commented out still
+    # counted (review of 01.12.2026: the freshness check commented out, all tests passed).
+    return "\n".join(line for line in workflow.splitlines() if not line.strip().startswith("#"))
+
+
 def test_retraining_reads_the_feature_store_and_runs_the_training_pipeline():
-    workflow = WORKFLOW.read_text(encoding="utf-8")
+    workflow = active(WORKFLOW.read_text(encoding="utf-8"))
     # Only the feature table comes from the bucket, then the same script as on the laptop.
     assert "dvc pull data/features.dvc" in workflow
     assert "python src/lakegeneva/training/train.py" in workflow
@@ -54,7 +61,8 @@ def test_only_the_main_branch_logs_and_registers():
 
 
 def test_training_stops_if_the_feature_table_is_old():
-    workflow = WORKFLOW.read_text(encoding="utf-8")
+    # Only active lines: the check must really run, not only be named in a comment.
+    workflow = active(WORKFLOW.read_text(encoding="utf-8"))
     # The freshness check runs after the table is pulled and before the training, so an
     # old table is never trained on or registered (found in a review on 15.11.2026).
     # .index() gives the position of the text in the file: the steps run top to bottom.

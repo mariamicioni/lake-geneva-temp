@@ -224,6 +224,36 @@ def test_evaluate_compares_with_persistence_in_each_window():
     assert result.loc["test, change > 0.8", "events"] == baselines.count_events(rows.index[big.to_numpy()])
 
 
+def test_the_october_to_january_window_goes_by_the_day_that_is_forecast():
+    # The forecast made on 30.09 is for 01.10, so it counts; the one made on 31.01 is for
+    # 01.02, so it does not (the same rule as baselines.py). Before, the only window test
+    # had February to March data, and a window by the issue day passed it too (review
+    # of 01.12.2026).
+    autumn = fake_rows(3, start="2025-09-29")  # 29.09, 30.09, 01.10
+    winter = fake_rows(2, start="2026-01-30")  # 30.01, 31.01
+
+    in_autumn = train.evaluate(autumn, autumn[features.LABEL].rename("forecast"))
+    in_winter = train.evaluate(winter, winter[features.LABEL].rename("forecast"))
+
+    assert in_autumn.loc["test, Oct-Jan", "days"] == 2  # 30.09 and 01.10, not 29.09
+    assert in_winter.loc["test, Oct-Jan", "days"] == 1  # 30.01, not 31.01
+
+
+def test_the_final_model_learns_from_every_row_with_a_label():
+    # The model of the live forecast must learn from all rows, the oldest and the newest.
+    # In a review on 01.12.2026 a copy that trained it only on the validation year
+    # passed every test (and the gate would have let it through).
+    rows = fake_rows(60, start="2025-01-01")
+    model = train.train_final(rows, features.FEATURES, 1.0)
+
+    for day in (rows.index[0], rows.index[-1]):
+        changed = rows.copy()
+        changed.loc[day, features.LABEL] += 100
+        again = train.train_final(changed, features.FEATURES, 1.0)
+        # A wild label on that one row must move the model's answers.
+        assert not np.allclose(again.predict(rows[features.FEATURES]), model.predict(rows[features.FEATURES]))
+
+
 def test_a_forecast_with_missing_values_gives_no_result():
     rows = fake_rows(60, start="2025-02-01")
     # Plain persistence as the "model", then its 8 worst days set to NaN (not a number).
