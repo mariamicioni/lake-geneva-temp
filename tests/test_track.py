@@ -150,6 +150,10 @@ def test_the_champion_is_the_full_model_and_loads_back(local_mlflow, trained):
     # The live forecast will load exactly this model: the same predictions, the same columns.
     assert np.allclose(loaded.predict(x), results["full"]["model"].predict(x))
     assert list(loaded.feature_names_in_) == train.FEATURES_FULL
+    # And it learned from every row with a label, not only from a part of them (review
+    # of 01.12.2026: train.run() handing only the validation rows to train_final() passed
+    # every test). The scaler counts the rows it saw.
+    assert loaded.named_steps["standardscaler"].n_samples_seen_ == len(rows)
 
 
 def test_the_champion_loaded_like_in_ms4_gives_a_temperature_not_a_change(local_mlflow, trained):
