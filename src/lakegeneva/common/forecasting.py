@@ -24,8 +24,9 @@ that step is made. It has two users:
 #    know which. A wrong guess is wrong by a whole water temperature, without any
 #    error message. This function works with every version, also the old ones.
 # 2. A model that adds the last reading itself would need a class of this project.
-#    MLflow saves a model with pickle, and pickle saves only the NAME of a class, not
-#    its code. So loading such a model would need this project's code anyway, and an
+#    MLflow saves the model as a file (version 6 as model.skops; older MLflow used
+#    pickle), and both keep only the NAME of a class, not its code. So loading such a
+#    model would need this project's code anyway, and an
 #    old version could not be loaded any more after the class is renamed or moved.
 #    The plain scikit-learn pipeline that is registered now loads without our code.
 # 3. train.walk_forward trains hundreds of models on plain arrays, because that is

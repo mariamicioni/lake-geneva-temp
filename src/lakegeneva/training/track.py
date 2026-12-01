@@ -45,7 +45,7 @@ COLUMN_NAMES = {
     "events": "events",
     "model": "mae",
     "persistence": "mae_persistence",
-    # The target baseline (frozen factor, param trend_factor). Runs before 20.11.2026
+    # The target baseline (frozen factor, param trend_factor). Runs before commit 52c68e5 (24.11.2026)
     # logged here the factor 1/3, and their target came from the better baseline.
     "trend_adjusted": "mae_trend_adjusted",
     "target": "target",

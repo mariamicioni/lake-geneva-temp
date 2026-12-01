@@ -42,7 +42,8 @@ VALIDATION_START = pd.Timestamp("2024-01-21")
 # Before, the target was 20 % below the STRONGER of the two baselines on each
 # window's own test days. Then the choice could switch as new test days came in,
 # and the target moved with it (MS2 editorial summary, point B1). Now the baseline
-# and its trend factor were chosen ONCE, on the validation days only, on 20.11.2026:
+# and its trend factor were chosen ONCE, on the validation days only, on 20.11.2026,
+# and frozen in commit 52c68e5 (24.11.2026):
 # - the days: 21.01.2024 to 19.01.2025, every day with all features and a label
 #   (365 days). 20.01.2025 is left out: its label is the mean of 21.01.2025, the
 #   first test day (the same rule as train.known_at_18).

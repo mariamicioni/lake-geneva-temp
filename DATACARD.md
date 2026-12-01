@@ -12,9 +12,9 @@ What is in the data, in which units, and what happens with gaps. (Recommended in
 | `n_readings_d0` | count | water temperature readings of D before 18:00 (108 on a normal day, 102 or 114 on a clock-change day) | yes | never (0 if there is none) |
 | `water_mean_d0` | °C | mean water temperature of D from 00:00 to 18:00 | yes | fewer than 90 of the 108 readings before 18:00 |
 | `water_last` | °C | the last reading before 18:00 (also the persistence baseline) | yes | as above |
-| `water_mean_3d` | °C | mean of all readings of D-2 and D-1 (whole days) and of D until 18:00 | yes | as above |
+| `water_mean_3d` | °C | mean of all readings of D-2 and D-1 (whole days) and of D until 18:00 | yes | as above, or no readings on D-1 or D-2 |
 | `water_trend_3d` | °C | `water_mean_d0` of D minus `water_mean_d0` of D-3 (the same hours on both days) | yes | the rule above fails on D or D-3 |
-| `flow_mean_d0` | m³/s | mean discharge of D until 18:00 | yes | as for `water_mean_d0` |
+| `flow_mean_d0` | m³/s | mean discharge of D until 18:00 | yes | as for `water_mean_d0`, or no discharge reading before 18:00 |
 | `air_temp_fc_d1` | °C | mean air temperature of D+1, from the 48-hour-old forecast | yes (made at least 48 h before) | fewer than 20 complete forecast hours for D+1 |
 | `sunshine_fc_d1` | h | hours of sunshine of D+1 (hourly seconds summed, / 3600) | yes | as above |
 | `wind_max_fc_d1` | km/h | strongest hourly wind of D+1 | yes | as above |
@@ -40,7 +40,7 @@ Units in the raw files: `water_temp_c` °C, `flow_m3s` m³/s, `temperature_2m` �
 ## Time
 - **All raw times are UTC** (`time_utc`); `features.py` converts them to Europe/Zurich with summer time.
 - **Old weather files** (downloaded before 27.10.2026) have `time_local`: Open-Meteo had shifted all hours by the UTC offset that was valid at the download (+1 h in winter, also for summer days). `load_weather()` undoes this with the download time `fetched_at_utc`.
-- **The 18:00 cutoff** is applied to the time stamp of each reading, not to the time the job runs: a late run uses the same rule. It does not always give the same table, because readings can arrive late: the row of 13.11.2026 had 102 readings and a mean of 12.240 °C at the first run (version `157a1d5`) and 108 readings and 12.257 °C in a later version (`8ac3b60`, 25.11.2026); its flow mean moved from 192.5 to 198.5 m³/s. So the test results use rows as they were completed later, and on 6 of 16 evenings (11.–26.11.2026) the first run did not yet have the row of the evening (see "Gaps and rules"). It is a cutoff for the data, not the time the forecast is ready: the readings from just before 18:00 are only published about 1.5 hours later, so the forecast comes after the evening job (20:00 Swiss winter time, 21:00 summer time at the earliest). Training and the live forecast use the same readings.
+- **The 18:00 cutoff** is applied to the time stamp of each reading, not to the time the job runs: a late run uses the same rule. It does not always give the same table, because readings can arrive late: the row of 13.11.2026 had 102 readings and a mean of 12.240 °C at the first run (version `157a1d5`) and 108 readings and 12.257 °C in a later version (`8ac3b60`, 25.11.2026); its flow mean moved from 192.5 to 198.5 m³/s. So the test results use rows as they were completed later, and on 6 of 16 evenings (11.–26.11.2026) the first run did not yet have the row of the evening (see "Gaps and rules"). It is a cutoff for the data, not the time the forecast is ready: the readings from just before 18:00 are only published about 1.5 hours later, so the forecast comes after the evening job (20:00 Swiss winter time, 21:00 summer time at the earliest). Training and the live forecast use the same 18:00 rule; the training rows can hold readings that arrived after the evening run.
 
 ## Gaps and rules
 - **Water history (BAFU, 2016-2026):** no day below 120 readings (checked on 27.10.2026); BAFU's history is checked and complete.
