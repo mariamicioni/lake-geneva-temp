@@ -11,7 +11,7 @@ Built as the MLOps HS26 semester project (HSLU) with the Feature / Training / In
 ## Status
 - [x] MS1 – Proposal (`docs/proposal.pdf` is the repository version of 02.10.2026; the reviews used the version submitted on ILIAS)
 - [x] MS2 – Feature pipeline (summary and response to the MS1 reviews: `docs/ms2_summary.pdf`)
-- [ ] MS3 – Training pipeline
+- [x] MS3 – Training pipeline (summary and response to the MS2 reviews: `docs/ms3_summary.pdf`)
 - [ ] MS4 – Live system
 
 ## Goal and success criterion
