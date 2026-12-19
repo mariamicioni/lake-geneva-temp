@@ -14,6 +14,8 @@ test of train.py:
    it downloads the lake's forecast; MS2 review point B2).
 6. Season: the error of each month, and the winter months December to February, on
    the validation year and on the test days (review of 30.11.2026).
+7. Winter: what is served from December to February: the full model, the full model
+   with a season input, the water-only model, or persistence (MS3 editorial point A2).
 
 Every difference that the README names comes with its 95 % interval, from the same
 bootstrap as the baselines, so every number of the README can be repeated.
@@ -23,6 +25,9 @@ train on all earlier rows, keep the 48-hour-old forecast), so they are no clean 
 those choices; the README part "Which choices used the test days" says which ones also
 have validation-only evidence (question 3 prints it for the weekly retrain). Question 5
 decides on the validation year. Question 6 only reports: it changes no setting.
+Question 7 decides on the validation year, with a rule that was written down and
+committed before question 7 was first run on the real table; the test days are only
+reported.
 
     python src/lakegeneva/training/experiments.py
 """
@@ -53,8 +58,58 @@ WINDOWS = {"last 4 months": 120, "last 6 months": 182, "last 12 months": 365, "a
 RETRAIN = {"every day": 1, "every week": 7, "every month": 30, "only once": 100_000}
 # How many times one fit is timed; the median ignores a single slow run.
 TIMING_REPEATS = 5
-# The winter months of question 6, by the day that is forecast (tomorrow).
+# The winter months of questions 6 and 7, by the day that is forecast (tomorrow).
+# December to February, as the MS3 editors wrote it (point A2). Not chosen from the
+# data: November also looks weak on the test days, but months picked from test days
+# would be a decision from the test days.
 WINTER_MONTHS = [12, 1, 2]
+
+# --- Question 7: what is served in winter (MS3 editorial point A2) ---------------
+# The rule below was written on 19.12.2026, checked by two AI reviews (Astra, Gemini)
+# and committed BEFORE question 7 was first run on the real table, so its numbers
+# could not shape it. Known before: question 6 (01.12.2026) had already printed the
+# winter numbers of options 0, B and C on the validation year (full model - persistence
+# +0.040 degC, water-only - persistence -0.013 degC). Option A had never been computed.
+#
+# The four options. Every option is trained on all rows known at 18:00 (not only on
+# winter rows: the first winter day of the validation year has too few winter rows
+# before it), and every alpha is chosen by train.choose_alpha on the validation year.
+OPTION_FULL = "0 full model all year"  # today's model, the reference
+OPTION_PERSISTENCE = "C persistence in winter"  # no change in Dec-Feb, the full model otherwise
+OPTION_SEASON = "A full model + season"  # one model all year with two season inputs
+OPTION_WATER = "B water-only in winter"  # the water-only model in Dec-Feb, the full model otherwise
+# The order of simplicity: if two options are exactly equal at the end of the rule,
+# the earlier one wins (nothing new < one rule < two new inputs < a second model).
+OPTIONS = (OPTION_FULL, OPTION_PERSISTENCE, OPTION_SEASON, OPTION_WATER)
+# Option A's two season inputs: the sine and cosine of the day of the year of the day
+# that is forecast (tomorrow, D+1), with a year of 365.25 days. Two numbers instead of
+# the day number itself, so that 31 December and 1 January are neighbours. In a linear
+# model they can only shift the predicted change up or down with the season; they
+# cannot make the weather count less in winter (both reviews said so). Option B is the
+# strong form of that: no weather at all in winter.
+SEASON_COLUMNS = ["season_sin", "season_cos"]
+YEAR_DAYS = 365.25
+SEASON_FEATURES = train.FEATURES_FULL + SEASON_COLUMNS
+# The tolerance of the rule, in degC: the same 0.005 as gate.MAX_MAE_INCREASE (G2),
+# about 1 % of the persistence MAE on the validation year (tests check that both agree;
+# gate.py imports this file, so it cannot be imported here).
+WINTER_TOLERANCE = 0.005
+# The rule (decide_winter below), on the scored days of the validation year:
+# 1. An option is eligible if its winter MAE is not higher than persistence's winter
+#    MAE AND its MAE over all scored validation days is at most WINTER_TOLERANCE higher
+#    than option 0's. Every option is checked the same way, also C and 0.
+# 2. Of the eligible options, all whose winter MAE is within WINTER_TOLERANCE of the
+#    lowest eligible winter MAE are kept; of these, the one with the lowest MAE over
+#    all scored validation days wins.
+# 3. If no option is eligible, the rule stops with an error. With option 0 in the list
+#    this cannot happen with real forecasts: if 0 is not worse than persistence in
+#    winter, 0 is eligible; if it is worse, C (persistence in winter) improves the year
+#    and is eligible. So an empty list means the numbers are inconsistent, and a person
+#    must look (a review on 19.12.2026; the first version quietly served C instead).
+# An eligible option 0 is not kept automatically: another option still wins if rule 2
+# picks it.
+# The 95 % intervals are printed next to the MAEs, but they decide nothing (51 winter
+# days are too few for an interval rule). The test days are only reported.
 
 
 def forecast_month_in(days: pd.DatetimeIndex, months: list[int]) -> np.ndarray:
@@ -409,6 +464,145 @@ def season(rows: pd.DataFrame, test_days: pd.DatetimeIndex, alphas: dict) -> tup
     return pd.concat(months), pd.DataFrame(winter).T
 
 
+def with_season(rows: pd.DataFrame) -> pd.DataFrame:
+    """A copy of `rows` with option A's two season inputs, from the day that is forecast (D+1)."""
+    # The day of the year of tomorrow: the forecast made on 31 December is for 1 January.
+    day_of_year = np.asarray((rows.index + pd.Timedelta(days=1)).day_of_year, dtype=float)
+    # One turn of the circle per year: 2 pi * day / 365.25.
+    angle = 2 * np.pi * day_of_year / YEAR_DAYS
+    return rows.assign(season_sin=np.sin(angle), season_cos=np.cos(angle))
+
+
+def option_forecasts(rows: pd.DataFrame, days: Iterable[pd.Timestamp], alphas: dict) -> pd.DataFrame:
+    """Question 7: the forecast of each option on `days`, one column per option, all on the same days.
+
+    alphas: the alpha of the full model ("full"), of the water-only model ("water_only")
+    and of the full model with the season inputs ("season"), each chosen on the
+    validation year.
+    """
+    # The same walk-forward test as train.py: for each day a new model, trained on the
+    # rows known at 18:00 on that day (up to D-2), on all of them, not only winter rows.
+    full = train.walk_forward(rows, train.FEATURES_FULL, alphas["full"], days)
+    water = train.walk_forward(rows, train.FEATURE_SETS["water_only"], alphas["water_only"], days)
+    season = train.walk_forward(with_season(rows), SEASON_FEATURES, alphas["season"], days)
+    # Every option on exactly the same days, or no comparison at all (a review asked for
+    # it: an option with fewer days could look better only because of its days).
+    if not (water.index.equals(full.index) and season.index.equals(full.index)):
+        raise ValueError("the options of question 7 have forecasts on different days")
+    in_winter = forecast_month_in(full.index, WINTER_MONTHS)
+    persistence = baselines.persistence(rows.loc[full.index])
+    # B and C are the full model outside the winter months. where(condition, other)
+    # keeps a value where the condition is true and takes `other` where it is false.
+    return pd.DataFrame(
+        {
+            OPTION_FULL: full,
+            OPTION_PERSISTENCE: full.where(~in_winter, persistence),
+            OPTION_SEASON: season,
+            OPTION_WATER: full.where(~in_winter, water),
+        }
+    )
+
+
+def decide_winter(validation: pd.DataFrame, persistence_winter: float) -> tuple[str, str, pd.Series]:
+    """The rule of question 7 (written above WINTER_TOLERANCE): which option is served in winter.
+
+    validation: one row per option with its "winter MAE" and "all MAE" on the scored
+    days of the validation year. persistence_winter: persistence's winter MAE on the
+    same days. Returns the chosen option, the reason as text and which options were eligible.
+    """
+    # In the order of simplicity, so that an exact tie at the end goes to the simpler one.
+    scores = validation.reindex(list(OPTIONS))[["winter MAE", "all MAE"]]
+    # Fail-closed: a missing MAE (no winter day, a missing forecast, an option that is
+    # not in the table) stops the decision instead of quietly leaving an option out.
+    if not np.isfinite(scores.to_numpy(dtype=float)).all() or not np.isfinite(persistence_winter):
+        raise ValueError("question 7 cannot decide: a validation MAE is missing (no winter day, or a missing forecast)")
+    # Rule 1: not worse than persistence in winter, and at most WINTER_TOLERANCE worse
+    # than option 0 over all scored validation days.
+    reference = scores.loc[OPTION_FULL, "all MAE"]
+    eligible = (scores["winter MAE"] <= persistence_winter) & (scores["all MAE"] <= reference + WINTER_TOLERANCE)
+    if not eligible.any():
+        # Rule 3: impossible with consistent numbers (see the rule above), so stop.
+        raise ValueError(
+            "question 7 cannot decide: no option met rule 1, which is impossible with consistent "
+            "forecasts (option 0 or C is always eligible); check the numbers"
+        )
+    # Rule 2: every eligible option close to the lowest eligible winter MAE, measured
+    # from that lowest value (not pairwise, so that 0.250, 0.254 and 0.258 keep only the
+    # first two); then the lowest MAE over all scored validation days. idxmin() returns
+    # the first of equal values, i.e. the simpler option.
+    best = scores.loc[eligible, "winter MAE"].min()
+    shortlist = scores[eligible & (scores["winter MAE"] <= best + WINTER_TOLERANCE)]
+    chosen = shortlist["all MAE"].idxmin()
+    reason = (
+        f"eligible: {', '.join(scores.index[eligible])}; lowest winter MAE {best:.4f} degC; "
+        f"within {WINTER_TOLERANCE} of it: {', '.join(shortlist.index)}; of these the lowest MAE "
+        f"over all validation days: {shortlist.loc[chosen, 'all MAE']:.4f} degC"
+    )
+    return chosen, reason, eligible
+
+
+def winter_choice(
+    rows: pd.DataFrame, test_days: pd.DatetimeIndex, alphas: dict
+) -> tuple[pd.DataFrame, pd.DataFrame, str, str]:
+    """Question 7: the options on the validation year (which decides) and on the test days (only reported).
+
+    Returns the MAEs of each option and of persistence, their differences with 95 %
+    intervals, the chosen option and the reason.
+    """
+    # Option A's alpha: chosen on the validation year like the other two (train.py).
+    alphas = alphas | {"season": train.choose_alpha(with_season(rows), SEASON_FEATURES)[0]}
+    periods = {"validation year": baselines.validation_days(rows).index, "test days": test_days}
+    table, differences = [], {}
+    for period, days in periods.items():
+        forecasts = option_forecasts(rows, days, alphas)
+        # Every option needs a real number on every scored day: on every test day, and
+        # on the validation days that got a forecast (the first days of the validation
+        # year have none: fewer than 90 earlier rows). Before, only option 0 was checked
+        # on the test days: a review on 19.12.2026 set one forecast of option A to NaN,
+        # and the comparison still printed a gain over 78 days, from 77 of them,
+        # because difference() skips a missing value. Now that stops the run.
+        expected = days if period == "test days" else forecasts.index
+        for name in OPTIONS:
+            train.check_every_day_forecast(forecasts[name], expected)
+        part = rows.loc[forecasts.index]
+        truth = part[features.LABEL]
+        # The error of each option on each day, and of persistence as the yardstick.
+        errors = forecasts.sub(truth, axis=0).abs()
+        errors["persistence"] = (baselines.persistence(part) - truth).abs()
+        in_winter = forecast_month_in(forecasts.index, WINTER_MONTHS)
+        every_day = np.ones(len(errors), dtype=bool)
+        for name in errors.columns:
+            # skipna=False: a missing error makes the MAE missing, so the rule stops.
+            table.append(
+                {
+                    "period": period,
+                    "option": name,
+                    "winter days": int(in_winter.sum()),
+                    "winter MAE": errors[name][in_winter].mean(skipna=False),
+                    "all days": len(errors),
+                    "all MAE": errors[name].mean(skipna=False),
+                }
+            )
+        # Each option against persistence and against today's model, in winter and on all days.
+        for name in OPTIONS:
+            for other in ("persistence", OPTION_FULL):
+                if name == other:
+                    continue
+                for window, in_window in (("winter", in_winter), ("all days", every_day)):
+                    differences[f"{name} - {other}, {period}, {window}"] = difference(
+                        errors[name], errors[other], in_window
+                    )
+    table = pd.DataFrame(table).set_index(["period", "option"])
+    # The decision reads ONLY the validation year.
+    validation = table.loc["validation year"]
+    chosen, reason, eligible = decide_winter(validation, validation.loc["persistence", "winter MAE"])
+    reason += f"; alpha: full {alphas['full']}, water-only {alphas['water_only']}, full + season {alphas['season']}"
+    table["eligible"] = ""
+    for name, is_eligible in eligible.items():
+        table.loc[("validation year", name), "eligible"] = "yes" if is_eligible else "no"
+    return table, pd.DataFrame(differences).T, chosen, reason
+
+
 def main() -> None:
     # Command-line options; __doc__ (the text at the top) becomes the --help text.
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -479,6 +673,13 @@ def main() -> None:
     print(months.round(3).to_string())
     print("\n  December to February (a - b, below 0: a is better) with 95 % intervals")
     print(winter.round(3).to_string())
+    print("\n7 Winter: what is served from December to February (the validation year decides; 4 decimals)")
+    # 4 decimals: the tolerance of the rule is 0.005 degC.
+    table, differences, chosen, reason = winter_choice(rows, test_days, alphas)
+    print(table.round(4).to_string())
+    print("\n  Differences (a - b, below 0: a is better) with 95 % intervals; they decide nothing")
+    print(differences.round(4).to_string())
+    print(f"\n  Chosen for the winter: {chosen}\n  Why: {reason}")
 
 
 # Runs main() only when the file is started as a script, not when it is imported

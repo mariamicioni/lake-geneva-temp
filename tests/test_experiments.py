@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from lakegeneva.common import baselines, features
-from lakegeneva.training import experiments, train
+from lakegeneva.training import experiments, gate, train
 from tests.test_train import fake_rows
 
 
@@ -195,6 +195,8 @@ def test_without_the_06_utc_files_only_question_4_is_skipped(small, monkeypatch,
     assert "3 Retrain" in printed
     assert "6 Season" in printed
     assert "December to February" in printed
+    assert "7 Winter" in printed
+    assert "Chosen for the winter: " in printed
 
 
 def test_season_scores_each_month_and_the_winter_on_the_same_days(small):
@@ -335,3 +337,199 @@ def test_the_lake_forecast_is_turned_into_the_same_weather_features(monkeypatch)
     # ... and the shared weather features come out: wind from the south-west, 10 km/h.
     assert lake.loc[pd.Timestamp("2025-01-15"), "air_temp_fc_d1"] == pytest.approx(4.0)
     assert lake.loc[pd.Timestamp("2025-01-15"), "wind_sw_fc_d0"] == pytest.approx(10.0)
+
+
+# --- Question 7: what is served in winter (MS3 editorial point A2) -----------------
+# The four options in the order of the rule's tie-break (simplest first).
+TODAY, C, A, B = experiments.OPTIONS
+
+
+@pytest.fixture
+def autumn_to_spring(monkeypatch):
+    """A fake table from September 2024 to April 2025: validation and test days in and outside winter."""
+    monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
+    rows = fake_rows(220, start="2024-09-01")
+    test_days = rows.index[rows.index >= baselines.TEST_START]
+    return rows, test_days
+
+
+def option_scores(winter: dict, all_days: dict) -> pd.DataFrame:
+    """A hand-made validation table for the rule: one row per option."""
+    return pd.DataFrame({"winter MAE": winter, "all MAE": all_days})
+
+
+def test_the_season_inputs_go_by_the_day_that_is_forecast():
+    rows = fake_rows(3, start="2024-12-30")  # issue days 30.12.2024, 31.12.2024, 01.01.2025
+
+    season = experiments.with_season(rows)
+
+    # The forecast made on 31 December is for 1 January: day 1 of the year.
+    angle = 2 * np.pi * 1 / experiments.YEAR_DAYS
+    assert season.loc["2024-12-31", "season_sin"] == pytest.approx(np.sin(angle))
+    assert season.loc["2024-12-31", "season_cos"] == pytest.approx(np.cos(angle))
+    # 31 December and 1 January (the forecast days of 30.12 and 31.12) are neighbours,
+    # not a whole year apart: the reason for sine and cosine instead of the day number.
+    neighbours = season[experiments.SEASON_COLUMNS].diff().abs().iloc[1]
+    assert (neighbours < 0.05).all()
+    # The original table is not changed, and the other columns stay the same.
+    assert "season_sin" not in rows.columns
+    pd.testing.assert_frame_equal(season[rows.columns], rows)
+
+
+def test_b_and_c_differ_from_the_full_model_only_in_winter(autumn_to_spring):
+    rows, _ = autumn_to_spring
+    days = baselines.validation_days(rows).index
+    alphas = {"full": 0.1, "water_only": 0.1, "season": 0.1}
+
+    forecasts = experiments.option_forecasts(rows, days, alphas)
+
+    full = train.walk_forward(rows, train.FEATURES_FULL, 0.1, days)
+    water = train.walk_forward(rows, train.FEATURE_SETS["water_only"], 0.1, days)
+    in_winter = experiments.forecast_month_in(forecasts.index, experiments.WINTER_MONTHS)
+    # The fake validation days have winter and other days, so both parts are tested.
+    assert in_winter.any() and (~in_winter).any()
+    assert list(forecasts.columns) == list(experiments.OPTIONS)
+    assert forecasts.index.equals(full.index)  # every option on the same days
+    # B: the water-only model in winter, the full model on the other days.
+    assert (forecasts[B][~in_winter] == full[~in_winter]).all()
+    assert (forecasts[B][in_winter] == water[in_winter]).all()
+    # C: persistence (the last reading, no change) in winter, the full model otherwise.
+    assert (forecasts[C][~in_winter] == full[~in_winter]).all()
+    assert (forecasts[C][in_winter] == rows.loc[forecasts.index[in_winter], "water_last"]).all()
+    # A: one model all year, with the two season inputs, trained on all earlier rows.
+    season = train.walk_forward(experiments.with_season(rows), experiments.SEASON_FEATURES, 0.1, days)
+    assert (forecasts[A] == season).all()
+
+
+def test_the_rule_keeps_options_close_to_the_best_winter_mae_not_pairwise():
+    # C is within 0.005 of A, and A within 0.005 of B, but C is 0.008 from the best (B).
+    # A pairwise rule would chain them and pick C (lowest MAE over all days); the rule
+    # measures from the best winter MAE, so only A and B are kept, and A wins.
+    table = option_scores(
+        winter={TODAY: 0.300, C: 0.258, A: 0.254, B: 0.250}, all_days={TODAY: 0.500, C: 0.470, A: 0.480, B: 0.495}
+    )
+
+    chosen, reason, eligible = experiments.decide_winter(table, persistence_winter=0.258)
+
+    assert chosen == A
+    assert list(eligible[eligible].index) == [C, A, B]  # 0 loses to persistence in winter
+    assert "within 0.005 of it: " + A + ", " + B in reason
+
+
+def test_an_option_much_worse_over_the_year_is_not_eligible():
+    # A is the best in winter, but over all validation days it is 0.006 worse than today.
+    table = option_scores(
+        winter={TODAY: 0.300, C: 0.260, A: 0.200, B: 0.250}, all_days={TODAY: 0.500, C: 0.490, A: 0.506, B: 0.495}
+    )
+
+    chosen, _, eligible = experiments.decide_winter(table, persistence_winter=0.260)
+
+    assert not eligible[A]
+    assert chosen == B  # C is 0.010 above B in winter, so it is not kept
+
+
+def test_today_s_model_stays_when_it_does_not_lose_in_winter():
+    # The case of the fake data in a review: the full model beats persistence in winter.
+    # Then C is worse over the year than today's model (not eligible), and 0 stays.
+    table = option_scores(
+        winter={TODAY: 0.200, C: 0.250, A: 0.210, B: 0.240}, all_days={TODAY: 0.500, C: 0.510, A: 0.500, B: 0.503}
+    )
+
+    chosen, _, eligible = experiments.decide_winter(table, persistence_winter=0.250)
+
+    assert eligible[TODAY] and not eligible[C]
+    assert chosen == TODAY
+
+
+def test_an_exact_tie_goes_to_the_simpler_option():
+    table = option_scores(
+        winter={TODAY: 0.300, C: 0.250, A: 0.250, B: 0.250}, all_days={TODAY: 0.500, C: 0.490, A: 0.490, B: 0.490}
+    )
+
+    chosen, _, _ = experiments.decide_winter(table, persistence_winter=0.250)
+
+    assert chosen == C  # nothing new < one rule < two new inputs < a second model
+
+
+def test_no_eligible_option_stops_the_rule():
+    # Impossible with real forecasts (C equals persistence in winter, so C is eligible
+    # whenever 0 is not), so made by hand: every option above persistence in winter.
+    # Inconsistent numbers must stop the rule, not quietly serve one option (a review
+    # on 19.12.2026; the first version served C here).
+    table = option_scores(
+        winter={TODAY: 0.300, C: 0.300, A: 0.300, B: 0.300}, all_days={TODAY: 0.500, C: 0.500, A: 0.500, B: 0.500}
+    )
+
+    with pytest.raises(ValueError, match="no option met rule 1"):
+        experiments.decide_winter(table, persistence_winter=0.250)
+
+
+@pytest.mark.parametrize("period", ["validation year", "test days"])
+def test_a_missing_forecast_of_any_option_stops_question_7(autumn_to_spring, monkeypatch, period):
+    rows, test_days = autumn_to_spring
+    # The case of a review on 19.12.2026: one forecast of option A is not a number. Before,
+    # only option 0 was checked on the test days, and the comparison printed a gain over
+    # 78 days that came from 77 of them.
+    real = experiments.option_forecasts
+    test_start = test_days.min()
+
+    def one_missing(rows: pd.DataFrame, days: pd.DatetimeIndex, alphas: dict) -> pd.DataFrame:
+        forecasts = real(rows, days, alphas)
+        # The period of this call: the test days start at TEST_START.
+        if (forecasts.index.min() >= test_start) == (period == "test days"):
+            forecasts.iloc[len(forecasts) // 2, forecasts.columns.get_loc(A)] = np.nan
+        return forecasts
+
+    monkeypatch.setattr(experiments, "option_forecasts", one_missing)
+
+    with pytest.raises(ValueError, match="not a number"):
+        experiments.winter_choice(rows, test_days, {"full": 0.1, "water_only": 0.1})
+
+
+def test_a_missing_validation_mae_stops_the_rule():
+    complete = option_scores(
+        winter={TODAY: 0.300, C: 0.250, A: 0.240, B: 0.230}, all_days={TODAY: 0.500, C: 0.490, A: 0.490, B: 0.480}
+    )
+    not_a_number = complete.copy()
+    not_a_number.loc[B, "winter MAE"] = np.nan
+
+    with pytest.raises(ValueError, match="cannot decide"):
+        experiments.decide_winter(not_a_number, persistence_winter=0.250)
+    # An option that is not in the table at all is missing too, not quietly left out.
+    with pytest.raises(ValueError, match="cannot decide"):
+        experiments.decide_winter(complete.drop(index=A), persistence_winter=0.250)
+    with pytest.raises(ValueError, match="cannot decide"):
+        experiments.decide_winter(complete, persistence_winter=np.nan)
+
+
+def test_the_tolerance_of_the_rule_is_the_gate_s():
+    # The rule uses the same 0.005 degC as G2; gate.py imports experiments.py, so the
+    # number is written twice, and this test keeps the two the same.
+    assert experiments.WINTER_TOLERANCE == gate.MAX_MAE_INCREASE
+
+
+def test_the_winter_choice_reads_no_test_label(autumn_to_spring):
+    rows, test_days = autumn_to_spring
+    alphas = {"full": 0.1, "water_only": 0.1}
+
+    table, differences, chosen, reason = experiments.winter_choice(rows, test_days, alphas)
+
+    # Every label not known at 18:00 on the first test day changes (from the row of
+    # 20.01.2025, whose label is the mean of the first test day) ...
+    changed = rows.copy()
+    changed.loc[changed.index >= baselines.TEST_START - pd.Timedelta(days=1), features.LABEL] += 100
+    table2, _, chosen2, reason2 = experiments.winter_choice(changed, test_days, alphas)
+    # ... and the decision and the validation numbers stay exactly the same.
+    assert (chosen2, reason2) == (chosen, reason)
+    pd.testing.assert_frame_equal(table2.loc["validation year"], table.loc["validation year"])
+    # The test can notice a change: the test-day numbers did move.
+    assert not table2.loc["test days"].equals(table.loc["test days"])
+    validation = table.loc["validation year"]
+    # Every option and persistence on the same validation days, winter days included.
+    assert validation["all days"].nunique() == 1 and validation["winter days"].min() > 0
+    # C is persistence in winter, so its winter MAE is persistence's, exactly.
+    assert validation.loc[C, "winter MAE"] == validation.loc["persistence", "winter MAE"]
+    assert set(validation.loc[list(experiments.OPTIONS), "eligible"]) <= {"yes", "no"}
+    # The differences: each option against persistence and against today's model.
+    assert f"{B} - persistence, validation year, winter" in differences.index
+    assert f"{A} - {TODAY}, test days, all days" in differences.index
