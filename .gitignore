@@ -21,6 +21,9 @@ venv/
 # ... except the small test sample (4 days of real BAFU readings) used by the tests
 !tests/fixtures/*.csv
 mlruns/
+# forecast files of a local test run (predict.py --store forecasts): they hold real
+# feature values, and the real ones live in the bucket (gs://.../forecasts/)
+/forecasts/
 # the local MLflow database (runs without DagsHub)
 mlflow.db
 mlartifacts/

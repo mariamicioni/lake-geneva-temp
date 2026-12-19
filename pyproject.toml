@@ -4,6 +4,10 @@ version = "0.1.0"
 description = "Next-day water temperature forecast for Lake Geneva at Geneva"
 requires-python = ">=3.12"
 dependencies = [
+    # The inference job (src/lakegeneva/inference/predict.py) writes each forecast as a
+    # file into the bucket, create-only, so a published forecast can never be replaced
+    # (MS3 editorial point E1). DVC cannot do "create, but never overwrite".
+    "google-cloud-storage>=3.18.2",
     "numpy>=2.5.4",
     "pandas>=3.1.0",
     "pyarrow>=26.0.0",
