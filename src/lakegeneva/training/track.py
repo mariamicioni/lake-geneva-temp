@@ -1,9 +1,12 @@
 """Experiment tracking and model registry with MLflow (hosted on DagsHub).
 
 Every training run is logged with the code version (git commit), the data version
-(DVC), its settings, its test results and the trained model. The full model is
-registered as a new version of "lake-geneva-temp", and the alias "champion" moves to
-it only if it passes the promotion gate (gate.py).
+(DVC), its settings, its test results and the trained model. The winter policy (the
+full model, and the water-only model from December to February; MS3 editorial point
+A2) is registered as a new version of "lake-geneva-temp", and the alias "champion"
+moves to it only if it passes the promotion gate (gate.py). The full and the
+water-only model are logged too, for comparison. Versions 1 to 8 were the full model
+alone.
 
     python src/lakegeneva/training/track.py --promote <version>   # promote by hand
 """
@@ -25,18 +28,22 @@ it only if it passes the promotion gate (gate.py).
 # functions and not at the top of this file.
 
 import argparse  # reads the command-line option --promote
+import tempfile  # a folder for the two parts of the winter policy before they go into MLflow
+from pathlib import Path  # paths inside that folder
 
 import pandas as pd  # the evaluation tables
 
-from lakegeneva.common import baselines, forecasting  # the frozen trend factor; the name of the model's output (a change)
+from lakegeneva.common import baselines, forecasting, winter_policy  # the frozen trend factor; model inputs and output; the policy
 from lakegeneva.common.feature_store import git, is_proven  # runs git; is the data version proven?
-from lakegeneva.training import gate  # the five checks (G1-G5) that decide about the alias
+from lakegeneva.training import gate, train  # the checks that decide about the alias; the name of the served policy
 
 # The MLflow experiment (a folder of runs) and the registered model.
 EXPERIMENT = "lake-geneva-temp"
 MODEL_NAME = "lake-geneva-temp"
 # The alias of the model that the live forecast will use (MS4).
 CHAMPION = "champion"
+# The one result of train.run() that is registered: the served winter policy.
+SERVED = train.POLICY
 # Short metric names for the windows of train.evaluate().
 WINDOW_NAMES = {"test, all year": "test", "test, change > 0.8": "big_change", "test, Oct-Jan": "oct_jan"}
 COLUMN_NAMES = {
@@ -80,19 +87,61 @@ def flat_metrics(evaluation: pd.DataFrame) -> dict:
     return metrics
 
 
+def log_policy(parts: dict, example: pd.DataFrame, signature: object) -> str:
+    """Log the winter policy as ONE MLflow model that holds both pipelines; return its model URI."""
+    import mlflow.pyfunc  # logs the policy (its code file and its two parts)
+    import mlflow.sklearn  # saves each part as a plain scikit-learn model
+
+    # "Models from code": the file common/winter_policy.py is saved inside the model, and
+    # its class WinterPolicy answers when the model is loaded. The two pipelines are
+    # saved as plain scikit-learn models first and go into the model as its artifacts.
+    # So one version holds both, and moving the alias promotes both together.
+    with tempfile.TemporaryDirectory() as folder:
+        artifacts = {}
+        for part, model in parts.items():  # "full" and "winter"
+            artifacts[part] = (Path(folder) / part).as_posix()
+            mlflow.sklearn.save_model(model, artifacts[part], pip_requirements=winter_policy.pip_requirements())
+        info = mlflow.pyfunc.log_model(
+            name="model",
+            python_model=winter_policy.__file__,
+            artifacts=artifacts,
+            # The months travel with the model, so each version keeps its own.
+            model_config={"winter_months": list(winter_policy.WINTER_MONTHS)},
+            signature=signature,
+            input_example=example,
+            # Only the packages the model needs, at their installed versions (MLflow's
+            # own guess also listed the dev tools, found in a test on 19.12.2026).
+            pip_requirements=winter_policy.pip_requirements(),
+        )
+    return info.model_uri
+
+
 def log_run(name: str, result: dict, rows: pd.DataFrame, versions: dict, summary: dict) -> str:
-    """Log one trained model with everything needed to repeat it; return its model URI."""
+    """Log one trained model (or the winter policy) with everything needed to repeat it; return its model URI."""
     import mlflow
     import mlflow.sklearn
     from mlflow.models import infer_signature  # builds the signature from example rows
 
     columns = result["columns"]
+    # The winter policy has one alpha per part (a dict); a single model has one number.
+    alpha = result["alpha"]
+    if isinstance(alpha, dict):
+        settings = {
+            "alpha_full": alpha["full"],
+            "alpha_winter": alpha["winter"],
+            "winter_model": train.WINTER_FEATURE_SET,
+            # The winter months are not logged here: they are the model's config
+            # (log_policy), and MLflow logs that as the param "winter_months" itself.
+            # Logging them here too made MLflow warn about two values for one param.
+        }
+    else:
+        settings = {"alpha": alpha}
     with mlflow.start_run(run_name=name):
         mlflow.log_params(
             {
                 "feature_set": name,
                 "features": ",".join(columns),
-                "alpha": result["alpha"],
+                **settings,
                 # What the model predicts; the forecast is the last reading plus this
                 # (forecasting.temperature(), the same step in the test and live).
                 "target": "tomorrow's mean minus the last reading before 18:00",
@@ -111,17 +160,19 @@ def log_run(name: str, result: dict, rows: pd.DataFrame, versions: dict, summary
                 **{key: summary[key] for key in ("validation_days", "validation_first", "validation_last", "validation_md5")},
             }
         )
-        # Test results, and the validation error of every alpha that was tried.
+        # Test results, and the validation error of every alpha that was tried (the
+        # winter policy has none of its own: its parts are logged in their own runs).
         mlflow.log_metrics(flat_metrics(result["evaluation"]))
-        mlflow.log_metrics({f"validation_mae_alpha_{alpha:g}": error for alpha, error in result["validation_mae"].items()})
+        mlflow.log_metrics({f"validation_mae_alpha_{a:g}": error for a, error in result["validation_mae"].items()})
         # The validation MAE of the procedure and of the two free forecasts (check G1).
         mlflow.log_metrics({key: summary[key] for key in ("validation_mae", "validation_mae_persistence", "validation_mae_row3")})
         # The tables behind the numbers, to read or compare later.
         mlflow.log_text(result["evaluation"].to_csv(), "evaluation.csv")
         mlflow.log_text(result["forecast"].to_frame().join(rows[["water_last", "label_water_mean_d1"]]).to_csv(), "test_forecasts.csv")
         # The final model, trained on all rows. input_example: a few real rows, so the
-        # model page shows which columns the model expects (its "signature").
-        example = rows[columns].head(3)
+        # model page shows which columns the model expects (its "signature"). For the
+        # winter policy one of them is the month of the forecast day (inputs_for).
+        example = forecasting.inputs_for(rows.head(3), columns)
         # The signature also names the OUTPUT. The registered model returns tomorrow's
         # change (about -0.3 degC), not the temperature. Without a name, MLflow only
         # says "a number", and a reader could take it for the temperature (found in a
@@ -129,9 +180,19 @@ def log_run(name: str, result: dict, rows: pd.DataFrame, versions: dict, summary
         # rows and the name of the example answers; the name is "change_degC". It
         # changes nothing in the model or its numbers, only the text on the model page.
         # The temperature is made by forecasting.temperature_for_rows(model, rows).
-        answers = pd.Series(result["model"].predict(example), name=forecasting.MODEL_OUTPUT)
-        signature = infer_signature(example, answers)
-        info = mlflow.sklearn.log_model(result["model"], name="model", input_example=example, signature=signature)
+        model = result["model"]
+        if isinstance(model, dict):  # the winter policy: its two pipelines
+            change = winter_policy.choose(
+                model["full"].predict(example[forecasting.input_columns(model["full"])]),
+                model["winter"].predict(example[forecasting.input_columns(model["winter"])]),
+                example[winter_policy.MONTH_COLUMN],
+            )
+        else:
+            change = model.predict(example)
+        signature = infer_signature(example, pd.Series(change, name=forecasting.MODEL_OUTPUT))
+        if isinstance(model, dict):
+            return log_policy(model, example, signature)
+        info = mlflow.sklearn.log_model(model, name="model", input_example=example, signature=signature)
         return info.model_uri
 
 
@@ -181,7 +242,7 @@ def champion_version() -> str | None:
 def champion_info() -> dict | None:
     """The current champion: its model, and the parameters and metrics of its run. None if there is none."""
     import mlflow
-    import mlflow.sklearn  # loads the scikit-learn model
+    import mlflow.pyfunc  # loads any version: a scikit-learn pipeline (v1-v8) or the winter policy
 
     number = champion_version()
     if number is None:
@@ -195,7 +256,11 @@ def champion_info() -> dict | None:
         # between (track.py --promote), "@champion" could load another version than the
         # one whose metrics were just read, and G2 and G3 would compare two different
         # models (found in a review on 17.11.2026).
-        "model": mlflow.sklearn.load_model(f"models:/{MODEL_NAME}/{version.version}"),
+        # mlflow.pyfunc, not mlflow.sklearn: the champion can be an old version (one
+        # scikit-learn pipeline) or the winter policy (two pipelines and a code file),
+        # and pyfunc loads both. forecasting.temperature_for_rows reads its input
+        # columns from the signature (19.12.2026, MS3 editorial point A2).
+        "model": mlflow.pyfunc.load_model(f"models:/{MODEL_NAME}/{version.version}"),
         "params": run.data.params,
         "metrics": run.data.metrics,
     }
@@ -244,7 +309,7 @@ def decide(
 
 
 def track(results: dict, rows: pd.DataFrame, data: dict, table: pd.DataFrame) -> dict:
-    """Log both models of train.run(); register the full model and promote it if it passes the gate.
+    """Log every result of train.run(); register the winter policy and promote it if it passes the gate.
 
     rows: the rows with all features and a label (train.model_rows).
     data: the data version of the table, from feature_store.load_features().
@@ -252,6 +317,7 @@ def track(results: dict, rows: pd.DataFrame, data: dict, table: pd.DataFrame) ->
     Returns the version, whether it was promoted, and the result of each check.
     """
     import mlflow
+    import mlflow.pyfunc  # loads the registered candidate back
 
     mlflow.set_experiment(EXPERIMENT)
     # data: the version of the table that train.py really read (feature_store.py), with
@@ -259,12 +325,15 @@ def track(results: dict, rows: pd.DataFrame, data: dict, table: pd.DataFrame) ->
     versions = {"git_commit": git_commit(), **data}
     decision = {}
     for name, result in results.items():
-        # The validation days of the gate, for both models (logged for comparison).
-        summary = gate.validation_summary(rows, result["columns"], result["alpha"])
+        # The validation days of the gate, for every result (logged for comparison),
+        # from the walk-forward forecast that train.run made on the validation year.
+        summary = gate.validation_summary(rows, result["validation_forecast"])
         model_uri = log_run(name, result, rows, versions, summary)
-        # Only the full model is a candidate for the live forecast; the water-only model
-        # is logged for the comparison (review point B2).
-        if name != "full":
+        # Only the served winter policy is a candidate for the live forecast. The full
+        # and the water-only model are logged for the comparison (review point B2): they
+        # are its two parts. Until 19.12.2026 (versions 1-8) the full model was
+        # registered alone; it lost to persistence in the winter (MS3 editorial A2).
+        if name != SERVED:
             continue
         # Registered only on a proven data version: the DVC list confirms the table and
         # a commit or tag gives it back. Otherwise the model would point to no data
@@ -285,7 +354,7 @@ def track(results: dict, rows: pd.DataFrame, data: dict, table: pd.DataFrame) ->
         try:
             # The checks run on the model as it was loaded BACK from the registry: the
             # artifact that would become the champion (review of 17.11.2026).
-            candidate = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}/{version}")
+            candidate = mlflow.pyfunc.load_model(f"models:/{MODEL_NAME}/{version}")
             champion = champion_info()
             checked_against = champion["version"] if champion else None
             # rows.index.max(): the newest row with a label, for the freshness check G5.

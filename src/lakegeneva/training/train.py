@@ -6,6 +6,11 @@ that change (common/forecasting.py, shared with the live forecast). It is tested
 the test days from 21.01.2025 the way it will be used live: for every test day it is
 trained again on the earlier days only (walk-forward).
 
+What is served is the winter policy (MS3 editorial point A2): the full model with the
+weather, but from December to February the water-only model (common/winter_policy.py;
+chosen on the validation year by question 7 of experiments.py). Both models are
+trained and tested as before, and the policy is tested from their forecasts.
+
     python src/lakegeneva/training/train.py
 """
 # Why Ridge: a linear model with ten features and about 1,000 rows. It trains in a
@@ -29,17 +34,21 @@ from sklearn.linear_model import Ridge  # linear regression with a penalty
 from sklearn.pipeline import Pipeline, make_pipeline  # scaling and regression as one model; its type
 from sklearn.preprocessing import StandardScaler  # every feature to mean 0, spread 1
 
-# The shared definitions: the baselines, the features, and the step from the model's
-# answer (a change) to the forecast (a temperature).
-from lakegeneva.common import baselines, feature_store, features, forecasting
+# The shared definitions: the baselines, the features, the step from the model's
+# answer (a change) to the forecast (a temperature), and the winter policy.
+from lakegeneva.common import baselines, feature_store, features, forecasting, winter_policy
 
 # --- Settings -----------------------------------------------------------------
 # The two models: all ten features, and only the five water features (review point
 # B2: "a pass would not show that the weather features add anything"). Both are
 # trained and tested on the same rows, so only the features differ.
 FEATURE_SETS = {"full": features.FEATURES, "water_only": features.WATER_FEATURES}
-# The features of the full model (the one for the live forecast).
+# The features of the full model (served from March to November).
 FEATURES_FULL = FEATURE_SETS["full"]
+# The served policy (MS3 editorial point A2): the full model, and in the winter months
+# the model of WINTER_FEATURE_SET. This is the one result that is registered (track.py).
+POLICY = "winter_policy"
+WINTER_FEATURE_SET = "water_only"
 # The penalty strengths that are tried on the validation year (from weak to strong).
 # The range is wide on purpose: on 14.11.2026 the best value of a first, shorter
 # list (0.1 to 1,000) was its largest one, so the best value could lie beyond it.
@@ -263,8 +272,60 @@ def train_final(rows: pd.DataFrame, columns: list[str], alpha: float) -> Pipelin
     return make_model(alpha).fit(rows[columns], change(rows))
 
 
+def scored_days(rows: pd.DataFrame, days: Iterable[pd.Timestamp]) -> pd.DatetimeIndex:
+    """The days of `days` that walk_forward (with its default settings) gives a forecast."""
+    # With the defaults (all earlier rows, a new model every day), walk_forward skips a
+    # day only while no model exists yet: before MIN_TRAIN_ROWS rows are known at 18:00
+    # (the same function known_at_18). The number of known rows only grows, so after the
+    # first scored day every later day is scored. The gate uses this to check that a
+    # validation forecast it is handed holds exactly these days (review of 19.12.2026).
+    days = pd.DatetimeIndex(days)
+    known = np.array([len(known_at_18(rows, day)) for day in days])
+    return days[known >= MIN_TRAIN_ROWS]
+
+
+def validation_forecast(rows: pd.DataFrame, columns: list[str], alpha: float) -> pd.Series:
+    """The walk-forward forecast on the validation year with the chosen alpha: what the gate's G1 and G2 judge."""
+    # The same days as in choose_alpha and the target baseline (baselines.validation_days):
+    # the validation year up to 19.01.2025, so no label of a test day is read. Before
+    # 19.12.2026 the gate made this forecast itself from the columns and the alpha; the
+    # winter policy has two of each, so it is made here, once, for every result.
+    return walk_forward(rows, columns, alpha, baselines.validation_days(rows).index)
+
+
+def policy_forecast(full: pd.Series, winter: pd.Series) -> pd.Series:
+    """The winter policy's forecast: the winter model's forecast in December to February, the full model's otherwise."""
+    # The two forecasts must be on exactly the same dates, in the same order. choose()
+    # works by position, so two lists of the same length but on other days would be
+    # mixed up without an error (a review on 19.12.2026 asked to keep this check).
+    if not full.index.equals(winter.index):
+        raise ValueError("the full and the winter forecasts are not on the same days")
+    # The month of the day that is forecast (tomorrow), and the shared choice: the same
+    # function as in the registered model (common/winter_policy.py).
+    values = winter_policy.choose(full, winter, winter_policy.forecast_month(full.index))
+    return pd.Series(values, index=full.index, name="forecast").rename_axis("date")
+
+
+def policy_result(rows: pd.DataFrame, full: dict, winter: dict) -> dict:
+    """The winter policy as one more result of run(), made from the results of its two models."""
+    # Nothing is trained again here: each part keeps its own alpha (chosen on the
+    # validation year), its walk-forward forecasts and its final model.
+    forecast = policy_forecast(full["forecast"], winter["forecast"])
+    return {
+        "alpha": {"full": full["alpha"], "winter": winter["alpha"]},
+        "validation_mae": {},  # no alpha of its own, so no error per alpha
+        "forecast": forecast,
+        "validation_forecast": policy_forecast(full["validation_forecast"], winter["validation_forecast"]),
+        "evaluation": evaluate(rows, forecast),
+        "model": {"full": full["model"], "winter": winter["model"]},
+        # The inputs of the registered policy: all ten features (the water-only model
+        # uses five of them) and the month of the day that is forecast.
+        "columns": features.FEATURES + [winter_policy.MONTH_COLUMN],
+    }
+
+
 def run(table: pd.DataFrame) -> dict:
-    """Choose the setting, test walk-forward and train the final model, for both feature sets."""
+    """Choose the setting, test walk-forward and train the final model for both feature sets; then the winter policy."""
     rows = model_rows(table)
     test_days = rows.index[rows.index >= baselines.TEST_START]
     results = {}
@@ -278,10 +339,14 @@ def run(table: pd.DataFrame) -> dict:
             "alpha": alpha,
             "validation_mae": validation_errors,
             "forecast": forecast,
+            # What the gate's checks G1 and G2 read (gate.validation_summary).
+            "validation_forecast": validation_forecast(rows, columns, alpha),
             "evaluation": evaluate(rows, forecast),
             "model": train_final(rows, columns, alpha),
             "columns": columns,
         }
+    # The served policy, from the two results above.
+    results[POLICY] = policy_result(rows, results["full"], results[WINTER_FEATURE_SET])
     return results
 
 
@@ -307,6 +372,13 @@ def main() -> None:
     )
     results = run(table)
     for name, result in results.items():
+        if name == POLICY:
+            # The policy has no alpha and no coefficients of its own: its two parts are
+            # printed above (full and water_only).
+            print(f"\n=== {name} (served): full model, but the {WINTER_FEATURE_SET} model when the "
+                  f"forecast day is in month {', '.join(map(str, winter_policy.WINTER_MONTHS))}; alpha {result['alpha']}")
+            print(result["evaluation"].round(3).to_string())
+            continue
         print(f"\n=== {name}: alpha {result['alpha']} (validation MAE per alpha, degC: "
               + ", ".join(f"{a}: {e:.3f}" for a, e in result["validation_mae"].items()) + ")")
         print(result["evaluation"].round(3).to_string())
@@ -317,8 +389,8 @@ def main() -> None:
         print("coefficients:", coefficients.to_dict())
 
     if not args.no_mlflow:
-        # Log both models with the code and data versions, register the full model and
-        # promote it if it passes the gate (track.py, gate.py).
+        # Log the two models and the winter policy with the code and data versions,
+        # register the policy and promote it if it passes the gate (track.py, gate.py).
         from lakegeneva.training import track
 
         print()

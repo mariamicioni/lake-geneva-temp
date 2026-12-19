@@ -42,6 +42,21 @@ def test_the_month_is_the_month_of_the_day_that_is_forecast(issue_day, month, wi
     assert winter_policy.in_winter(months).tolist() == [winter]
 
 
+def test_rows_without_their_dates_get_no_month():
+    # Two July rows. With their dates: July. After reset_index the index is 0, 1, which
+    # pandas would read as 1 January 1970: the winter model in the summer (review of
+    # 19.12.2026). Refused instead, like a missing date and a plain list.
+    rows = fake_rows(2, start="2024-07-10")
+    assert winter_policy.forecast_month(rows.index).tolist() == [7, 7]
+    for not_dates in (rows.reset_index(drop=True).index, pd.Index([0, 1]), ["2024-07-10", "2024-07-11"]):
+        with pytest.raises(ValueError, match="DatetimeIndex"):
+            winter_policy.forecast_month(not_dates)
+    with pytest.raises(ValueError, match="missing date"):
+        winter_policy.forecast_month(pd.DatetimeIndex(["2024-07-10", None]))
+    # No rows at all: no month to get wrong.
+    assert winter_policy.forecast_month(pd.Index([])).tolist() == []
+
+
 @pytest.mark.parametrize("bad", [[0], [13], [np.nan], [2.5], [2.0], [True], ["12"], [None]])
 def test_anything_that_is_not_a_whole_month_number_is_refused(bad):
     # NaN, decimals and yes/no values mean a broken input; True would count as 1

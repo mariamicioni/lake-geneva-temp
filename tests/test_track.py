@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from lakegeneva.common import feature_store, forecasting  # the read path; the shared step from the change to the temperature
+from lakegeneva.common import feature_store, forecasting, winter_policy  # the read path; the shared step from the change to the temperature; the winter switch
 from lakegeneva.common.features import LABEL  # the column with tomorrow's mean (the truth)
 from lakegeneva.training import gate, track, train
 from tests.test_train import fake_rows
@@ -29,12 +29,22 @@ def local_mlflow(tmp_path, monkeypatch):
 PROVEN = {"data_md5": "ab12cd.dir", "data_commit": "a" * 40, "data_tag": "none", "data_matches_dvc": "yes"}
 
 
-@pytest.fixture
-def trained(monkeypatch, tmp_path):
-    """train.run() on a small fake table across TEST_START, with small settings."""
+def fake_lake(n_days: int, start: str) -> pd.DataFrame:
+    """fake_rows, but tomorrow's change also follows the water's own 3-day trend."""
+    table = fake_rows(n_days, start=start)
+    # In fake_rows only the wind moves the water. Here the water's own trend carries half
+    # of the change too, so the water-only model (the winter part of the policy) learns
+    # something: the validation days of these tables are all in the winter, and a
+    # water-only model that learns nothing would rightly fail G1. The wind half stays,
+    # so the two parts give different answers and a mix-up of the two can be seen.
+    table[LABEL] += 0.5 * table["water_trend_3d"]
+    return table
+
+
+def train_on(table: pd.DataFrame, monkeypatch: pytest.MonkeyPatch, tmp_path) -> tuple:
+    """train.run() on a fake table, made like the real one, with small settings."""
     monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
     monkeypatch.setattr(train, "ALPHAS", (0.1, 100.0))
-    table = fake_rows(100, start="2024-12-01")
     # Like the real table: the newest two days have all features but no label yet.
     table.iloc[-2:, table.columns.get_loc(LABEL)] = np.nan
     # Like the real table: the readings before 18:00 of each day, all complete here, so
@@ -53,6 +63,12 @@ def trained(monkeypatch, tmp_path):
     _, data = feature_store.load_features(path=path)
     data = data | PROVEN
     return train.run(table), train.model_rows(table), data, table
+
+
+@pytest.fixture
+def trained(monkeypatch, tmp_path):
+    """train.run() on a small fake table across TEST_START (01.12.2024 to 10.03.2025): winter and the first days of March."""
+    return train_on(fake_lake(100, start="2024-12-01"), monkeypatch, tmp_path)
 
 
 def newest_evening(table: pd.DataFrame, days_later: int = 0) -> dt.datetime:
@@ -103,21 +119,30 @@ def test_flat_metrics_names_every_number_and_skips_empty_ones():
     }
 
 
-def test_a_run_logs_both_models_and_registers_the_full_one(local_mlflow, trained):
+def test_a_run_logs_three_runs_and_registers_the_winter_policy(local_mlflow, trained):
     results, rows, data, table = trained
 
     track.track(results, rows, data, table)
 
     runs = mlflow.search_runs(experiment_names=[track.EXPERIMENT])
-    assert sorted(runs["tags.mlflow.runName"]) == ["full", "water_only"]
-    full = runs[runs["tags.mlflow.runName"] == "full"].iloc[0]
+    assert sorted(runs["tags.mlflow.runName"]) == ["full", "water_only", "winter_policy"]
     # The code version, the data version and the test result are in every run.
-    assert full["params.git_commit"] != ""
-    assert full["params.data_md5"] != ""
-    assert full["metrics.test_mae"] == pytest.approx(results["full"]["evaluation"].loc["test, all year", "model"])
-    # Only the full model is registered: one version.
+    assert (runs["params.git_commit"] != "").all()
+    assert (runs["params.data_md5"] != "").all()
+    for name, result in results.items():
+        run = runs[runs["tags.mlflow.runName"] == name].iloc[0]
+        assert run["metrics.test_mae"] == pytest.approx(result["evaluation"].loc["test, all year", "model"])
+    # The policy's run names its two alphas, its winter model and its months.
+    policy = runs[runs["tags.mlflow.runName"] == train.POLICY].iloc[0]
+    assert float(policy["params.alpha_full"]) == results["full"]["alpha"]
+    assert float(policy["params.alpha_winter"]) == results["water_only"]["alpha"]
+    assert policy["params.winter_model"] == "water_only"
+    # The months are the model's config (inside the model); MLflow logs them as a param too.
+    assert policy["params.winter_months"] == "[12, 1, 2]"
+    # Only the policy is registered: one version, made from the policy's run.
     versions = local_mlflow.search_model_versions(f"name='{track.MODEL_NAME}'")
     assert len(versions) == 1
+    assert versions[0].run_id == policy["run_id"]
 
 
 def test_an_unproven_data_version_is_logged_but_not_registered(local_mlflow, trained):
@@ -127,9 +152,9 @@ def test_an_unproven_data_version_is_logged_but_not_registered(local_mlflow, tra
 
     decision = track.track(results, rows, unproven, table)
 
-    # Both runs are logged, with the data version as it is ...
+    # All three runs are logged, with the data version as it is ...
     runs = mlflow.search_runs(experiment_names=[track.EXPERIMENT])
-    assert len(runs) == 2
+    assert len(runs) == 3
     assert set(runs["params.data_matches_dvc"]) == {"unknown"}
     # ... but no model is registered, so no registered model points to an unknown version.
     assert local_mlflow.search_model_versions(f"name='{track.MODEL_NAME}'") == []
@@ -137,23 +162,39 @@ def test_an_unproven_data_version_is_logged_but_not_registered(local_mlflow, tra
     assert "data version not proven" in decision["error"]
 
 
-def test_the_champion_is_the_full_model_and_loads_back(local_mlflow, trained):
+def test_the_champion_is_the_winter_policy_and_loads_back(local_mlflow, trained):
     results, rows, data, table = trained
 
-    # The first run: no champion yet, and the fake data is easy to learn, so the full
-    # model passes the gate and becomes the champion.
+    # The first run: no champion yet, and the fake data is easy to learn, so the policy
+    # passes the gate and becomes the champion.
     decision = track.track(results, rows, data, table)
     assert decision["promoted"], decision
 
-    loaded = mlflow.sklearn.load_model(f"models:/{track.MODEL_NAME}@{track.CHAMPION}")
-    x = rows[train.FEATURES_FULL].tail(5)
-    # The live forecast will load exactly this model: the same predictions, the same columns.
-    assert np.allclose(loaded.predict(x), results["full"]["model"].predict(x))
-    assert list(loaded.feature_names_in_) == train.FEATURES_FULL
-    # And it learned from every row with a label, not only from a part of them (review
-    # of 01.12.2026: train.run() handing only the validation rows to train_final() passed
-    # every test). The scaler counts the rows it saw.
-    assert loaded.named_steps["standardscaler"].n_samples_seen_ == len(rows)
+    loaded = mlflow.pyfunc.load_model(f"models:/{track.MODEL_NAME}@{track.CHAMPION}")
+    # Every row: December to February (the water-only model answers) and March (the full one).
+    x = forecasting.inputs_for(rows, forecasting.input_columns(loaded))
+    month = x[winter_policy.MONTH_COLUMN]
+    assert set(month) == {12, 1, 2, 3}
+    parts = results[train.POLICY]["model"]
+    full = parts["full"].predict(rows[train.FEATURES_FULL])
+    winter = parts["winter"].predict(rows[train.FEATURE_SETS["water_only"]])
+    assert not np.allclose(full, winter)  # the two parts differ, so a mix-up would show
+    # The live forecast will load exactly this model: in the winter the winter part's
+    # answer, otherwise the full part's (the same choice as in the walk-forward test).
+    answers = np.asarray(loaded.predict(x))
+    assert np.allclose(answers, winter_policy.choose(full, winter, month))
+    assert np.allclose(answers[month == 3], full[month == 3])
+    assert np.allclose(answers[month != 3], winter[month != 3])
+    # Both parts are inside the one version, with their columns ...
+    policy = loaded.unwrap_python_model()
+    assert list(policy.full.feature_names_in_) == train.FEATURES_FULL
+    assert list(policy.winter.feature_names_in_) == train.FEATURE_SETS["water_only"]
+    assert policy.winter_months == winter_policy.WINTER_MONTHS
+    # ... and both learned from every row with a label, not only from a part of them
+    # (review of 01.12.2026: train.run() handing only the validation rows to
+    # train_final() passed every test). The scaler counts the rows it saw.
+    assert policy.full.named_steps["standardscaler"].n_samples_seen_ == len(rows)
+    assert policy.winter.named_steps["standardscaler"].n_samples_seen_ == len(rows)
 
 
 def test_the_champion_loaded_like_in_ms4_gives_a_temperature_not_a_change(local_mlflow, trained):
@@ -162,26 +203,33 @@ def test_the_champion_loaded_like_in_ms4_gives_a_temperature_not_a_change(local_
 
     # How the live forecast (MS4) will get its model: by the alias "champion" from the
     # registry. Then the shared function on the newest rows of the feature table.
-    champion = mlflow.sklearn.load_model(f"models:/{track.MODEL_NAME}@{track.CHAMPION}")
-    # The newest rows WITH a label, so that the forecast can be compared with the truth.
-    labelled = rows.tail(5)
+    champion = mlflow.pyfunc.load_model(f"models:/{track.MODEL_NAME}@{track.CHAMPION}")
+    # The newest rows WITH a label, so that the forecast can be compared with the truth:
+    # the last days of February (winter) and the first days of March.
+    labelled = rows.tail(12)
     forecast = forecasting.temperature_for_rows(champion, labelled)
 
     # The model's own answer is tomorrow's CHANGE: small numbers around 0, far away
     # from a water temperature (the fake last readings are between 8 and 21 degC).
-    change = champion.predict(labelled[train.FEATURES_FULL])
+    change = np.asarray(champion.predict(forecasting.inputs_for(labelled, forecasting.input_columns(champion))))
     truth = labelled[LABEL]
     assert np.abs(change).max() < 3
     assert np.abs(change - truth).min() > 5
-    # The shared function gives a TEMPERATURE: within 1 degC of the true mean of
-    # tomorrow. (These rows were in the training data, so this says nothing about how
-    # good the model is. It only shows that the number is a temperature.)
-    assert (forecast - truth).abs().max() < 1
+    # The shared function gives a TEMPERATURE: within 1.5 degC of the true mean of
+    # tomorrow (the water-only part cannot see the wind half of the fake change). These
+    # rows were in the training data, so this says nothing about how good the model
+    # is. It only shows that the number is a temperature.
+    assert (forecast - truth).abs().max() < 1.5
     # It is the last reading plus that change, one forecast per date ...
     assert np.allclose(forecast, labelled["water_last"] + change)
     assert forecast.index.equals(labelled.index)
-    # ... and the same forecast as from the model before it was stored in MLflow.
-    assert np.allclose(forecast, forecasting.temperature_for_rows(results["full"]["model"], labelled))
+    # ... and the same forecast as from the two parts before they were stored in MLflow.
+    parts = results[train.POLICY]["model"]
+    by_parts = train.policy_forecast(
+        forecasting.temperature_for_rows(parts["full"], labelled),
+        forecasting.temperature_for_rows(parts["winter"], labelled),
+    )
+    assert np.allclose(forecast, by_parts)
 
 
 def test_the_registered_model_says_that_its_output_is_a_change(local_mlflow, trained):
@@ -196,8 +244,11 @@ def test_the_registered_model_says_that_its_output_is_a_change(local_mlflow, tra
     # and a reader could take the number for the temperature.
     assert signature.outputs.input_names() == [forecasting.MODEL_OUTPUT]
     assert "change" in forecasting.MODEL_OUTPUT
-    # The inputs are still the ten feature columns, in the order of training.
-    assert signature.inputs.input_names() == train.FEATURES_FULL
+    # The inputs are the ten feature columns in the order of training, and the month of
+    # the forecast day that switches to the winter part (whole numbers 1-12).
+    assert signature.inputs.input_names() == train.FEATURES_FULL + [winter_policy.MONTH_COLUMN]
+    month = signature.inputs.inputs[-1]
+    assert month.type == mlflow.types.DataType.long
 
 
 def test_the_first_run_skips_the_champion_checks_and_the_second_compares(local_mlflow, trained):
@@ -224,6 +275,39 @@ def test_the_first_run_skips_the_champion_checks_and_the_second_compares(local_m
     runs = mlflow.search_runs(experiment_names=[track.EXPERIMENT])
     assert runs["params.validation_md5"].notna().all()
     assert runs["metrics.validation_mae_row3"].notna().all()
+
+
+def test_an_old_champion_without_the_winter_switch_is_still_compared(local_mlflow, trained, monkeypatch):
+    results, rows, data, table = trained
+    # Versions 1-8 on DagsHub are the full model alone (one scikit-learn pipeline, no
+    # month column). Version 1 here is made the same way, with the code of before.
+    with monkeypatch.context() as old_code:
+        old_code.setattr(track, "SERVED", "full")
+        first = track.track(results, rows, data, table)
+    assert first["promoted"], first
+
+    # It loads through mlflow.pyfunc like the new versions, needs no month, and gives
+    # the same forecast as the pipeline before it was stored.
+    old = track.champion_info()
+    newest = gate.newest_rows(table)
+    assert forecasting.input_columns(old["model"]) == train.FEATURES_FULL
+    assert np.allclose(
+        forecasting.temperature_for_rows(old["model"], newest),
+        forecasting.temperature_for_rows(results["full"]["model"], newest),
+    )
+
+    second = track.track(results, rows, data, table)
+
+    # The policy (version 2) was checked against version 1: no error, nothing skipped.
+    assert second["error"] is None
+    # G3 on the newest days, in March: the policy answers with its full part, the same
+    # model as version 1, so there is no difference.
+    assert second["checks"]["g3_shadow_vs_champion"] == "passed: largest difference 0.000 degC on 7 days"
+    # G2 compares the SERVED forecasts on the same validation days. Every validation day
+    # of this table is in the winter, where the water-only part cannot see the wind half
+    # of the fake change: the policy is worse than version 1 here, so G2 says no.
+    assert second["checks"]["g2_validation_vs_champion"].startswith("failed")
+    assert not second["promoted"]
 
 
 def test_a_model_that_fails_the_gate_does_not_take_the_alias(local_mlflow, trained, monkeypatch):
@@ -268,8 +352,8 @@ def test_the_champion_is_loaded_by_the_version_whose_metrics_were_read(local_mlf
 
     # Remember which model address champion_info() loads.
     loaded = []
-    real_load = mlflow.sklearn.load_model
-    monkeypatch.setattr(mlflow.sklearn, "load_model", lambda uri: loaded.append(uri) or real_load(uri))
+    real_load = mlflow.pyfunc.load_model
+    monkeypatch.setattr(mlflow.pyfunc, "load_model", lambda uri: loaded.append(uri) or real_load(uri))
 
     champion = track.champion_info()
 
@@ -314,7 +398,7 @@ def test_old_data_stops_the_promotion_but_not_the_logging(local_mlflow, trained,
     # but it does not become the champion.
     assert not decision["promoted"]
     assert decision["checks"]["g5_fresh_data"].startswith("failed")
-    assert len(mlflow.search_runs(experiment_names=[track.EXPERIMENT])) == 2
+    assert len(mlflow.search_runs(experiment_names=[track.EXPERIMENT])) == 3
 
 
 def test_a_person_can_promote_a_version_by_hand(local_mlflow, trained, monkeypatch):

@@ -4,8 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest  # pytest.approx: compares decimal numbers with a tiny tolerance
 
-from lakegeneva.common import baselines, features
-from lakegeneva.training import train
+from lakegeneva.common import baselines, features, winter_policy
+from lakegeneva.training import experiments, train
 
 
 def fake_rows(n_days: int, start: str = "2024-06-01", seed: int = 0) -> pd.DataFrame:
@@ -295,3 +295,75 @@ def test_the_target_comes_from_the_frozen_baseline_even_when_persistence_wins():
     # The gain and the interval are against the same target baseline.
     assert result["gain_%"] == pytest.approx(100 * (1 - result["persistence"] / result["trend_adjusted"]))
     assert result["diff"] == pytest.approx(result["persistence"] - result["trend_adjusted"])
+
+
+def test_the_scored_days_are_the_days_walk_forward_forecasts(monkeypatch):
+    monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
+    rows = fake_rows(60, start="2024-01-01")
+    # A gap of a week in the data: walk_forward keeps the last model, so those later
+    # days are still scored; only the first days (no model yet) are not.
+    rows = rows.drop(pd.date_range("2024-02-05", "2024-02-11"))
+    days = rows.index
+
+    forecast = train.walk_forward(rows, features.FEATURES, 1.0, days)
+
+    assert train.scored_days(rows, days).equals(forecast.index)
+    # The first scored day is the first one with 20 rows known at 18:00 (up to D-2).
+    assert forecast.index[0] == rows.index[21]
+
+
+# --- The served winter policy (MS3 editorial point A2) ------------------------------
+
+
+def test_the_served_policy_is_option_b_of_question_7(monkeypatch):
+    monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
+    monkeypatch.setattr(train, "ALPHAS", (0.1, 100.0))
+    # October to early March: winter days and non-winter days in both periods (the
+    # validation days from late October, the test days from 21.01.2025).
+    table = fake_rows(160, start="2024-10-01")
+    rows = train.model_rows(table)
+
+    results = train.run(table)
+    policy = results[train.POLICY]
+
+    # Question 7 chose option B on the validation year (experiments.py). What training
+    # tests and the gate judges must be exactly that option, on the same days, both on
+    # the validation year and on the test days (a review on 19.12.2026 asked for it).
+    alphas = {"full": results["full"]["alpha"], "water_only": results["water_only"]["alpha"], "season": 1.0}
+    for name, forecast in (("validation_forecast", policy["validation_forecast"]), ("forecast", policy["forecast"])):
+        option_b = experiments.option_forecasts(rows, forecast.index, alphas)[experiments.OPTION_WATER]
+        assert forecast.index.equals(results["full"][name].index), name
+        assert np.array_equal(forecast.to_numpy(), option_b.to_numpy()), name
+    # Winter and non-winter forecast days in both periods, so the test above would see a
+    # switch that is wrong in either direction.
+    assert set(winter_policy.forecast_month(policy["validation_forecast"].index)) >= {11, 12}
+    assert set(winter_policy.forecast_month(policy["forecast"].index)) >= {2, 3}
+    # The policy is made from the two results; nothing is trained again.
+    assert policy["model"]["full"] is results["full"]["model"]
+    assert policy["model"]["winter"] is results["water_only"]["model"]
+    assert policy["alpha"] == {"full": results["full"]["alpha"], "winter": results["water_only"]["alpha"]}
+    assert policy["columns"] == features.FEATURES + [winter_policy.MONTH_COLUMN]
+    # Its test result is computed on its own forecasts.
+    assert policy["evaluation"].equals(train.evaluate(rows, policy["forecast"]))
+
+
+def test_the_policy_switches_by_the_day_that_is_forecast():
+    # The row of 30.11 forecasts 01.12 (winter); the row of 28.02.2025 forecasts 01.03 (not winter).
+    days = pd.DatetimeIndex(["2024-11-29", "2024-11-30", "2025-02-27", "2025-02-28"], name="date")
+    full = pd.Series(1.0, index=days, name="forecast")
+    winter = pd.Series(2.0, index=days, name="forecast")
+
+    forecast = train.policy_forecast(full, winter)
+
+    assert forecast.tolist() == [1.0, 2.0, 2.0, 1.0]
+    assert forecast.index.equals(days)
+
+
+def test_the_policy_refuses_two_forecasts_on_different_days():
+    days = pd.date_range("2024-12-01", periods=5, freq="D", name="date")
+    full = pd.Series(1.0, index=days)
+    # One day fewer, or the same number of days but one day later: never mixed by position.
+    with pytest.raises(ValueError, match="not on the same days"):
+        train.policy_forecast(full, full.iloc[1:])
+    with pytest.raises(ValueError, match="not on the same days"):
+        train.policy_forecast(full, full.set_axis(days + pd.Timedelta(days=1)))

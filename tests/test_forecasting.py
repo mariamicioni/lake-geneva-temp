@@ -4,9 +4,10 @@
 # must be the same code in the walk-forward test and in the live forecast (MS4).
 # Otherwise the live forecast is not the forecast that was tested (training-serving skew).
 import numpy as np
+import pandas as pd
 import pytest  # pytest.approx: compares decimal numbers with a tiny tolerance
 
-from lakegeneva.common import features, forecasting
+from lakegeneva.common import features, forecasting, winter_policy
 from lakegeneva.training import train
 from tests.test_train import fake_rows
 
@@ -23,6 +24,33 @@ class FixedChange:
     def predict(self, x):
         self.given = x  # the rows the model got, so a test can look at them
         return np.full(len(x), self.change)
+
+
+class Signature:
+    """A fake of the MLflow model metadata: only what input_columns() reads."""
+
+    def __init__(self, columns: list[str] | None):
+        self.columns = columns
+
+    def get_input_schema(self):  # the same name as the MLflow method
+        if self.columns is None:
+            return None  # a model logged without a signature
+        return self  # the fake schema answers input_names() itself
+
+    def input_names(self) -> list[str]:
+        return list(self.columns)
+
+
+class Registered(FixedChange):
+    """A fake of a model loaded with mlflow.pyfunc: no feature_names_in_, the columns are in its signature."""
+
+    def __init__(self, change: float, columns: list[str] | None):
+        super().__init__(change)
+        self.metadata = Signature(columns)
+
+    def predict(self, x):
+        super().predict(x)
+        return pd.Series(np.full(len(x), self.change))  # pyfunc can answer with a table column
 
 
 def test_the_forecast_is_the_last_reading_plus_the_predicted_change():
@@ -107,3 +135,41 @@ def test_a_model_that_knows_the_change_gives_back_the_true_temperature():
     forecast = forecasting.temperature(TrueChange(), rows[features.FEATURES], rows["water_last"])
 
     assert list(forecast) == pytest.approx(list(rows[features.LABEL]))
+
+
+def test_a_registered_model_gets_its_columns_from_its_signature_and_the_month_from_the_date():
+    # The winter policy as it comes back from the registry (mlflow.pyfunc): the ten
+    # features and the month of the day that is forecast, which is not in the table.
+    columns = features.FEATURES + [winter_policy.MONTH_COLUMN]
+    model = Registered(0.1, columns)
+    rows = fake_rows(3, start="2024-11-29")  # forecast days 30.11, 01.12, 02.12
+
+    forecast = forecasting.temperature_for_rows(model, rows)
+
+    assert list(model.given.columns) == columns
+    assert model.given[winter_policy.MONTH_COLUMN].tolist() == [11, 12, 12]
+    assert np.allclose(forecast, rows["water_last"] + 0.1)
+    assert forecast.index.equals(rows.index)
+    # The table itself is not changed: the month is added to a copy.
+    assert winter_policy.MONTH_COLUMN not in rows.columns
+
+
+def test_rows_that_lost_their_dates_are_refused_for_the_winter_policy():
+    # July rows after reset_index: the month would be read as January (winter). Stop.
+    model = Registered(0.1, features.FEATURES + [winter_policy.MONTH_COLUMN])
+    rows = fake_rows(2, start="2024-07-10").reset_index(drop=True)
+    with pytest.raises(ValueError, match="DatetimeIndex"):
+        forecasting.temperature_for_rows(model, rows)
+
+
+def test_an_old_registered_model_gets_no_month():
+    # Versions 1-8: the ten features only. The month must not be handed to them.
+    model = Registered(0.0, features.FEATURES)
+    forecasting.temperature_for_rows(model, fake_rows(3))
+    assert list(model.given.columns) == features.FEATURES
+
+
+def test_a_model_without_a_signature_is_refused():
+    # Without its columns the model could get the wrong ones: stop instead of guessing.
+    with pytest.raises(ValueError, match="no signature"):
+        forecasting.temperature_for_rows(Registered(0.0, None), fake_rows(3))

@@ -6,6 +6,8 @@ Five checks, and the new version becomes the champion only if all of them pass:
   persistence and persistence + the average change) on the validation days.
 - G2, validation: the training procedure is not worse than the champion's procedure,
   on exactly the same validation days with the same labels.
+  (For the winter policy, "the procedure" is both models with their winter switch:
+  G1 and G2 judge the forecast that is served, not one of its parts.)
 - G3, shadow: on the newest days, the new model and the champion forecast almost the
   same temperature. No label is needed.
 - G4, plausible: on the newest days, the new model never predicts a change bigger than
@@ -49,7 +51,7 @@ import pandas as pd  # the feature table and the forecasts
 
 from lakegeneva.common import baselines, features, forecasting  # shared definitions
 from lakegeneva.features import check_fresh  # the issue-day check of the feature pipeline
-from lakegeneva.training import experiments, train  # row 3 and the walk-forward test
+from lakegeneva.training import experiments, train  # row 3 (persistence + the average change); the scored days
 
 # --- Settings -----------------------------------------------------------------
 # All numbers were fixed from principles and from data before the test period, never
@@ -110,8 +112,14 @@ def newest_rows(table: pd.DataFrame) -> pd.DataFrame:
     return table[complete].sort_index().tail(NEWEST_DAYS)
 
 
-def validation_summary(rows: pd.DataFrame, columns: list[str], alpha: float) -> dict:
-    """The procedure, persistence and row 3 on the validation days, and a fingerprint of those days."""
+def validation_summary(rows: pd.DataFrame, forecast: pd.Series) -> dict:
+    """The procedure, persistence and row 3 on the validation days, and a fingerprint of those days.
+
+    forecast: the walk-forward forecast of the procedure on the validation days that got
+    one (train.run, "validation_forecast"): a new model for every validation day, trained
+    on the rows up to two days before it, as in train.choose_alpha. For the winter policy
+    it is the policy's forecast, so G1 and G2 judge what is served.
+    """
     # The validation days: the validation year from baselines.VALIDATION_START up to the
     # rows whose label is known at 18:00 on the first test day (19.01.2025), exactly as
     # in train.choose_alpha (the same function). Only these labels are read. Before, it
@@ -119,9 +127,29 @@ def validation_summary(rows: pd.DataFrame, columns: list[str], alpha: float) -> 
     # backfill G1 would have judged other days than the validation year (found in a
     # review on 26.11.2026: on a test table it passed over 1,755 days and failed on 365).
     validation_days = baselines.validation_days(rows).index
-    # The walk-forward test of the procedure: a new model for every validation day,
-    # trained on the rows up to two days before it (the same as in choose_alpha).
-    forecast = train.walk_forward(rows, columns, alpha, validation_days)
+    # The forecast is made in train.run (since 19.12.2026; before, this function made
+    # it from one set of columns and one alpha, and the winter policy has two of each).
+    # So check here that it holds exactly the days that the walk-forward test scores
+    # (fail-closed, every check stops the gate):
+    # 1. no day outside the validation year: a test day would let a test label in;
+    outside = forecast.index.difference(validation_days)
+    if len(outside):
+        raise ValueError(f"the validation forecast has {len(outside)} days outside the validation year")
+    # 2. no day twice: it would count twice in the MAE;
+    if not forecast.index.is_unique:
+        raise ValueError("the validation forecast has a day more than once")
+    # 3. every scored day, and no other, in date order: without a missing day, a
+    #    forecast with fewer days could look better only because of its days, and with
+    #    no champion yet (no G2 fingerprint) nothing else would notice (review of
+    #    19.12.2026: 68 or even 1 of 69 days were accepted).
+    expected = train.scored_days(rows, validation_days)
+    if not forecast.index.equals(expected):
+        missing = expected.difference(forecast.index)
+        early = forecast.index.difference(expected)
+        raise ValueError(
+            f"the validation forecast is not on the {len(expected)} scored validation days in date order "
+            f"({len(missing)} missing, {len(early)} before the first scored day)"
+        )
     part = rows.loc[forecast.index]  # the validation days that got a forecast
     truth = part[features.LABEL]
     # Row 3 of the README: the last reading plus the average change of the rows known
@@ -252,7 +280,7 @@ def check_fresh_data(last_label: pd.Timestamp, table: pd.DataFrame, time: dt.dat
 
 def run_checks(
     summary: dict,
-    candidate: forecasting.TablePredictor,
+    candidate: forecasting.TablePredictor | forecasting.RegisteredPredictor,
     champion: dict | None,
     table: pd.DataFrame,
     last_label: pd.Timestamp,

@@ -7,7 +7,9 @@
 #   1. gets the newest feature table from the GCS bucket (dvc pull),
 #   2. stops if that table is old (the same freshness check as the feature pipeline),
 #   3. trains the model and tests it day by day (src/lakegeneva/training/train.py),
-#   4. logs both models to MLflow on DagsHub and registers the full one; the alias
+#   4. logs the full model, the water-only model and the winter policy (the full model,
+#      but the water-only one from December to February) to MLflow on DagsHub and
+#      registers the winter policy (since 19.12.2026; before, the full model); the alias
 #      "champion" moves to it only if it passes the gate (src/lakegeneva/training/gate.py).
 #      A version that does not pass turns the run red, so GitHub sends an email.
 # Nothing is committed: the result lives in MLflow, not in Git.

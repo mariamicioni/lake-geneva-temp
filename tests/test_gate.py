@@ -19,6 +19,11 @@ def rows(monkeypatch):
     return fake_rows(100, start="2024-12-01")
 
 
+def summary_of(rows: pd.DataFrame, columns: list[str] = features.FEATURES, alpha: float = 1.0) -> dict:
+    """The gate's validation summary of one procedure, made as in train.run (walk-forward on the validation year)."""
+    return gate.validation_summary(rows, train.validation_forecast(rows, columns, alpha))
+
+
 def good_summary(**changes) -> dict:
     """A validation summary of a healthy procedure; changes replace single numbers."""
     summary = {
@@ -40,33 +45,33 @@ def forecasts(values, start="2026-11-10") -> pd.Series:
 
 
 def test_the_validation_summary_reads_no_label_of_a_test_day(rows):
-    summary = gate.validation_summary(rows, features.FEATURES, 1.0)
+    summary = summary_of(rows)
 
     # Wild labels from the day before TEST_START on: the label of 20.01.2025 is the mean
     # of the first test day, and every later label belongs to the test period. The gate
     # must not see any of them: the whole summary stays exactly the same.
     changed = rows.copy()
     changed.loc[changed.index >= baselines.TEST_START - pd.Timedelta(days=1), features.LABEL] = 1000.0
-    assert gate.validation_summary(changed, features.FEATURES, 1.0) == summary
+    assert summary_of(changed) == summary
 
     # Check that the test can notice: a validation label (known at the first test day) does change it.
     changed.loc[baselines.TEST_START - pd.Timedelta(days=10), features.LABEL] += 1
-    assert gate.validation_summary(changed, features.FEATURES, 1.0) != summary
+    assert summary_of(changed) != summary
 
 
 def test_the_fingerprint_follows_the_labels_but_not_the_features(rows):
-    summary = gate.validation_summary(rows, features.FEATURES, 1.0)
+    summary = summary_of(rows)
     day = baselines.TEST_START - pd.Timedelta(days=5)  # a validation day with a forecast
 
     # Another label on a validation day: the MAEs are no longer comparable (other fingerprint).
     other_label = rows.copy()
     other_label.loc[day, features.LABEL] += 0.5
-    assert gate.validation_summary(other_label, features.FEATURES, 1.0)["validation_md5"] != summary["validation_md5"]
+    assert summary_of(other_label)["validation_md5"] != summary["validation_md5"]
 
     # Another feature (e.g. a bug in features.py): still comparable, so that G2 can find it.
     other_feature = rows.copy()
     other_feature.loc[day, "air_temp_fc_d1"] += 5
-    assert gate.validation_summary(other_feature, features.FEATURES, 1.0)["validation_md5"] == summary["validation_md5"]
+    assert summary_of(other_feature)["validation_md5"] == summary["validation_md5"]
 
 
 def test_the_fingerprint_is_the_same_on_windows_and_linux(rows, monkeypatch):
@@ -75,13 +80,13 @@ def test_the_fingerprint_is_the_same_on_windows_and_linux(rows, monkeypatch):
     fingerprints = {}
     for computer, line_end in (("Linux", "\n"), ("Windows", "\r\n")):
         monkeypatch.setattr(os, "linesep", line_end)
-        fingerprints[computer] = gate.validation_summary(rows, features.FEATURES, 1.0)["validation_md5"]
+        fingerprints[computer] = summary_of(rows)["validation_md5"]
 
     assert fingerprints["Linux"] == fingerprints["Windows"]
 
 
 def test_the_validation_days_end_before_the_test_period(rows):
-    summary = gate.validation_summary(rows, features.FEATURES, 1.0)
+    summary = summary_of(rows)
 
     # The last validation day is 19.01.2025: its label (the mean of 20.01) is known at
     # 18:00 on the first test day. 20.01.2025 is neither a validation nor a test day.
@@ -106,7 +111,7 @@ def test_the_gate_and_the_alpha_choice_score_the_same_validation_days(monkeypatc
     monkeypatch.setattr(train, "walk_forward", remember_the_days)
 
     train.choose_alpha(rows, features.FEATURES)
-    summary = gate.validation_summary(rows, features.FEATURES, 1.0)
+    summary = summary_of(rows)  # train.validation_forecast, as in train.run
 
     # The same days for both, and only the validation year.
     alpha_days, gate_days = scored
@@ -115,12 +120,56 @@ def test_the_gate_and_the_alpha_choice_score_the_same_validation_days(monkeypatc
     assert summary["validation_first"] == baselines.VALIDATION_START.date().isoformat()
 
 
+def test_the_validation_summary_refuses_a_forecast_with_a_test_day(rows):
+    # Since 19.12.2026 the forecast is made in train.run and handed to the gate. A
+    # forecast that also holds test days would let test labels into G1 and G2: the gate
+    # stops instead of scoring them (fail-closed).
+    forecast = train.validation_forecast(rows, features.FEATURES, 1.0)
+    test_day = pd.Series([15.0], index=pd.DatetimeIndex([baselines.TEST_START], name=forecast.index.name))
+    with pytest.raises(ValueError, match="outside the validation year"):
+        gate.validation_summary(rows, pd.concat([forecast, test_day]))
+    # 20.01.2025 is neither a validation day nor a test day: refused too.
+    gap_day = test_day.set_axis(test_day.index - pd.Timedelta(days=1))
+    with pytest.raises(ValueError, match="outside the validation year"):
+        gate.validation_summary(rows, pd.concat([forecast, gap_day]))
+    # The validation forecast alone is accepted.
+    assert gate.validation_summary(rows, forecast)["validation_days"] == len(forecast)
+
+
+def test_the_validation_summary_needs_every_scored_day_once(rows):
+    # The forecast that train.run hands over: every validation day from the first one
+    # with MIN_TRAIN_ROWS known rows on (before it, no model exists yet).
+    forecast = train.validation_forecast(rows, features.FEATURES, 1.0)
+    assert forecast.index.equals(train.scored_days(rows, baselines.validation_days(rows).index))
+    assert gate.validation_summary(rows, forecast)["validation_days"] == len(forecast)
+
+    # A day missing, only one day, a day twice, the days out of order, or a forecast on
+    # a day before the first scored one: all refused (review of 19.12.2026: before,
+    # 68 or 1 of 69 days and a doubled day were accepted, and with no champion yet
+    # there is no fingerprint in G2 to notice).
+    early_day = pd.Series([15.0], index=pd.DatetimeIndex([forecast.index[0] - pd.Timedelta(days=1)], name="date"))
+    wrong = {
+        "one day missing": forecast.drop(forecast.index[10]),
+        "only one day": forecast.iloc[:1],
+        "a day twice": pd.concat([forecast, forecast.iloc[[5]]]),
+        "out of order": forecast.iloc[::-1],
+        "before the first scored day": pd.concat([early_day, forecast]),
+    }
+    for problem, bad in wrong.items():
+        try:
+            gate.validation_summary(rows, bad)
+        except ValueError as error:
+            assert "validation forecast" in str(error), problem
+        else:
+            pytest.fail(f"accepted: {problem}")
+
+
 # --- G1: better than the free forecasts ---------------------------------------------
 
 
 def test_g1_needs_a_lower_mae_than_persistence_and_row_3(rows):
     # The fake procedure learns the change exactly, so it beats both free forecasts.
-    passed, text = gate.check_free_forecasts(gate.validation_summary(rows, features.FEATURES, 1.0))
+    passed, text = gate.check_free_forecasts(summary_of(rows))
     assert passed, text
 
     # Worse than row 3 (but better than persistence): no.
@@ -129,17 +178,11 @@ def test_g1_needs_a_lower_mae_than_persistence_and_row_3(rows):
     assert not gate.check_free_forecasts(good_summary(validation_mae=0.700))[0]
 
 
-def test_one_missing_validation_forecast_makes_g1_and_g2_say_no(rows, monkeypatch):
+def test_one_missing_validation_forecast_makes_g1_and_g2_say_no(rows):
     # The walk-forward test gives one forecast that is not a number (NaN).
-    real_walk_forward = train.walk_forward
-
-    def one_forecast_missing(*args, **kwargs):
-        forecast = real_walk_forward(*args, **kwargs)
-        forecast.iloc[3] = np.nan
-        return forecast
-
-    monkeypatch.setattr(train, "walk_forward", one_forecast_missing)
-    summary = gate.validation_summary(rows, features.FEATURES, 1.0)
+    forecast = train.validation_forecast(rows, features.FEATURES, 1.0)
+    forecast.iloc[3] = np.nan
+    summary = gate.validation_summary(rows, forecast)
 
     # The MAE is not computed on the other days only: it is "not a number", so both
     # checks say no (found in a review on 17.11.2026: before, the day was skipped).

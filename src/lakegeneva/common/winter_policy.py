@@ -47,7 +47,19 @@ REQUIRED_PACKAGES = ("mlflow", "scikit-learn", "skops", "pandas", "numpy")
 
 
 def forecast_month(days: pd.DatetimeIndex) -> np.ndarray:
-    """The month (1-12) of the day that is forecast, for each issue day: the month of D+1."""
+    """The month (1-12) of the day that is forecast, for each issue day: the month of D+1.
+
+    days: the dates of the rows (the index of the feature table), a DatetimeIndex.
+    """
+    # Only real dates. Rows that lost their dates (reset_index) have the numbers 0, 1, 2 ...
+    # as index, and pandas would read them as moments of 1 January 1970: two July rows
+    # became month 1, and the winter model would have answered in the summer, without
+    # any error (found in a review on 19.12.2026). A missing date (NaT) gave a nonsense
+    # number. Both are refused here. No rows at all is fine (no month to get wrong).
+    if len(days) and not isinstance(days, pd.DatetimeIndex):
+        raise ValueError(f"forecast_month() needs the dates of the rows (a DatetimeIndex), not {type(days).__name__}")
+    if len(days) and days.hasnans:
+        raise ValueError("forecast_month() got a missing date (NaT)")
     # The forecast made on 30 November is for 1 December: a winter day.
     return np.asarray((pd.DatetimeIndex(days) + pd.Timedelta(days=1)).month, dtype="int64")
 
@@ -81,7 +93,10 @@ def choose(
 ) -> np.ndarray:
     """The policy: the winter model's answer in the winter months, the full model's on the other days.
 
-    Both answers are tomorrow's CHANGE (degC), one per row, in the same order as `month`.
+    One answer of each model per row, in the same order as `month`: tomorrow's CHANGE
+    (degC) in the registered model, or the forecast (last reading + change) in the
+    walk-forward test of train.py. Both models add the same last reading, so choosing
+    between the two forecasts is the same choice as between the two changes.
     """
     full, winter = np.asarray(full_change, dtype=float), np.asarray(winter_change, dtype=float)
     season = in_winter(month, winter_months)
