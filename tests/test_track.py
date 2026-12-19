@@ -41,6 +41,18 @@ def fake_lake(n_days: int, start: str) -> pd.DataFrame:
     return table
 
 
+def weather_hurts_in_winter(n_days: int = 250, start: str = "2024-07-01") -> pd.DataFrame:
+    """A fake lake like the real one in MS3: the wind moves the water, but not in the winter."""
+    table = fake_rows(n_days, start=start)
+    # Outside the winter tomorrow's change is the south-west wind. In the winter (by the
+    # forecast day) the lake is mixed: it changes only a little, with its own trend, and
+    # the wind does nothing. A model trained on all rows keeps the wind in the winter.
+    winter = winter_policy.in_winter(winter_policy.forecast_month(table.index))
+    change = np.where(winter, 0.1 * table["water_trend_3d"], 1.0 * table["wind_sw_fc_d1"])
+    table[LABEL] = table["water_last"] + change
+    return table
+
+
 def train_on(table: pd.DataFrame, monkeypatch: pytest.MonkeyPatch, tmp_path) -> tuple:
     """train.run() on a fake table, made like the real one, with small settings."""
     monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
@@ -275,6 +287,11 @@ def test_the_first_run_skips_the_champion_checks_and_the_second_compares(local_m
     runs = mlflow.search_runs(experiment_names=[track.EXPERIMENT])
     assert runs["params.validation_md5"].notna().all()
     assert runs["metrics.validation_mae_row3"].notna().all()
+    # And the winter numbers of check G6, for every run (also the two parts).
+    assert (runs["params.validation_winter_days"].astype(int) > 0).all()
+    assert runs["metrics.validation_mae_winter"].notna().all()
+    assert runs["metrics.validation_mae_winter_persistence"].notna().all()
+    assert second["checks"]["g6_winter_vs_persistence"].startswith("passed")
 
 
 def test_an_old_champion_without_the_winter_switch_is_still_compared(local_mlflow, trained, monkeypatch):
@@ -308,6 +325,30 @@ def test_an_old_champion_without_the_winter_switch_is_still_compared(local_mlflo
     # of the fake change: the policy is worse than version 1 here, so G2 says no.
     assert second["checks"]["g2_validation_vs_champion"].startswith("failed")
     assert not second["promoted"]
+
+
+def test_a_full_model_that_loses_in_winter_is_stopped_by_g6(local_mlflow, monkeypatch, tmp_path):
+    # The MS3 problem from start to end (editorial point A2): the full model alone, as
+    # registered until 19.12.2026, on a lake where the wind does nothing in the winter.
+    results, rows, data, table = train_on(weather_hurts_in_winter(), monkeypatch, tmp_path)
+    monkeypatch.setattr(track, "SERVED", "full")
+
+    decision = track.track(results, rows, data, table)
+
+    # Over the whole validation year it beats both free forecasts (G1), and every other
+    # check passes or is skipped (no champion yet) ...
+    checks = decision["checks"]
+    assert checks["g1_validation_vs_free_forecasts"].startswith("passed"), checks
+    others = [name for name in gate.CHECKS if name not in ("g1_validation_vs_free_forecasts", "g6_winter_vs_persistence")]
+    assert all(checks[name].startswith(("passed", "skipped")) for name in others), checks
+    # ... but in the winter it is worse than "no change": G6 alone stops it.
+    assert checks["g6_winter_vs_persistence"].startswith("failed"), checks
+    assert not decision["promoted"]
+    tags = local_mlflow.get_model_version(track.MODEL_NAME, decision["version"]).tags
+    assert tags["gate"] == "failed"
+    assert tags["gate_g6_winter_vs_persistence"].startswith("failed")
+    # No champion was made.
+    assert track.champion_version() is None
 
 
 def test_a_model_that_fails_the_gate_does_not_take_the_alias(local_mlflow, trained, monkeypatch):

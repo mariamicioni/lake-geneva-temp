@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest  # pytest.fixture: a fresh fake table for every test
 
-from lakegeneva.common import baselines, features
+from lakegeneva.common import baselines, features, winter_policy
 from lakegeneva.training import gate, train
 from tests.test_train import fake_rows
 
@@ -32,6 +32,10 @@ def good_summary(**changes) -> dict:
         "validation_mae": 0.576,
         "validation_mae_persistence": 0.606,
         "validation_mae_row3": 0.595,
+        # G6: the winter days of the validation year (the numbers of option B on 19.12.2026).
+        "validation_winter_days": 51,
+        "validation_mae_winter": 0.102,
+        "validation_mae_winter_persistence": 0.115,
     }
     return summary | changes  # | : the same dict with the changed entries
 
@@ -231,6 +235,73 @@ def test_g2_does_not_compare_different_validation_days():
 def test_g2_is_skipped_only_without_a_champion():
     passed, text = gate.check_champion_validation(good_summary(), None)
     assert passed and text.startswith("skipped")
+
+
+# --- G6: not worse than persistence in the winter -------------------------------------
+
+
+def test_g6_needs_a_winter_mae_not_above_persistence():
+    assert gate.check_winter(good_summary())[0]
+    # Exactly as good as persistence: allowed (the rule of question 7: "<=").
+    assert gate.check_winter(good_summary(validation_mae_winter=0.115))[0]
+    # A little worse than persistence: no, there is no tolerance.
+    passed, text = gate.check_winter(good_summary(validation_mae_winter=0.1151))
+    assert not passed
+    assert text.startswith("failed") and "51 winter days" in text
+
+
+def test_g6_says_no_when_the_winter_cannot_be_judged():
+    # No winter day, a missing number, or a summary from before G6: always "no".
+    assert not gate.check_winter(good_summary(validation_winter_days=0))[0]
+    assert not gate.check_winter(good_summary(validation_mae_winter=float("nan")))[0]
+    assert not gate.check_winter(good_summary(validation_mae_winter_persistence=float("nan")))[0]
+    old_summary = {k: v for k, v in good_summary().items() if "winter" not in k}
+    assert not gate.check_winter(old_summary)[0]
+
+
+def test_a_model_that_is_good_all_year_but_loses_in_winter_is_stopped_by_g6_alone():
+    # The problem of MS3 (editorial point A2): the full model beat persistence over the
+    # whole validation year (G1 passed), but in the winter it was worse (0.1552 against
+    # 0.1149 degC, question 7). Every other check passes here; G6 alone says no.
+    full_model = good_summary(validation_mae=0.5763, validation_mae_winter=0.1552, validation_mae_winter_persistence=0.1149)
+    assert gate.check_free_forecasts(full_model)[0]
+    passed, text = gate.check_winter(full_model)
+    assert not passed
+    checks = {name: "passed: fine" for name in gate.CHECKS} | {"g6_winter_vs_persistence": text}
+    assert not gate.passes(checks)
+
+
+def test_the_winter_days_go_by_the_day_that_is_forecast(monkeypatch):
+    monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
+    # Validation days from late October 2024 to 19.01.2025: autumn and winter.
+    rows = fake_rows(130, start="2024-10-01")
+    forecast = train.validation_forecast(rows, features.FEATURES, 1.0)
+
+    summary = gate.validation_summary(rows, forecast)
+
+    # The row of 30.11 forecasts 01.12, so it is a winter day; the row of 29.11 is not.
+    winter = winter_policy.in_winter(winter_policy.forecast_month(forecast.index))
+    assert forecast.index[winter].min() == pd.Timestamp("2024-11-30")
+    assert summary["validation_winter_days"] == winter.sum() == 51  # 30.11.2024 to 19.01.2025
+    assert summary["validation_winter_days"] < summary["validation_days"]
+    # The two winter MAEs, computed by hand on those days.
+    days = forecast.index[winter]
+    truth = rows.loc[days, features.LABEL]
+    assert summary["validation_mae_winter"] == pytest.approx((forecast[days] - truth).abs().mean())
+    assert summary["validation_mae_winter_persistence"] == pytest.approx((rows.loc[days, "water_last"] - truth).abs().mean())
+
+
+def test_one_missing_winter_forecast_makes_g6_say_no(monkeypatch):
+    monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
+    rows = fake_rows(130, start="2024-10-01")
+    forecast = train.validation_forecast(rows, features.FEATURES, 1.0)
+    forecast[pd.Timestamp("2024-12-15")] = np.nan  # one winter forecast is not a number
+
+    summary = gate.validation_summary(rows, forecast)
+
+    # The winter MAE is "not a number", not the MAE of the other 50 winter days.
+    assert np.isnan(summary["validation_mae_winter"])
+    assert not gate.check_winter(summary)[0]
 
 
 # --- G3: shadow check against the champion --------------------------------------------

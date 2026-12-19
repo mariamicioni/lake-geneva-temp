@@ -35,7 +35,7 @@ import pandas as pd  # the evaluation tables
 
 from lakegeneva.common import baselines, forecasting, winter_policy  # the frozen trend factor; model inputs and output; the policy
 from lakegeneva.common.feature_store import git, is_proven  # runs git; is the data version proven?
-from lakegeneva.training import gate, train  # the checks that decide about the alias; the name of the served policy
+from lakegeneva.training import gate, train  # the six checks that decide about the alias; the name of the served policy
 
 # The MLflow experiment (a folder of runs) and the registered model.
 EXPERIMENT = "lake-geneva-temp"
@@ -157,15 +157,32 @@ def log_run(name: str, result: dict, rows: pd.DataFrame, versions: dict, summary
                 # The validation days of the gate (gate.validation_summary) and their
                 # fingerprint: the next run can compare its validation MAE with this
                 # one only if the fingerprint is the same (check G2).
-                **{key: summary[key] for key in ("validation_days", "validation_first", "validation_last", "validation_md5")},
+                # validation_winter_days: how many of them are winter days (check G6).
+                **{
+                    key: summary[key]
+                    for key in ("validation_days", "validation_first", "validation_last", "validation_md5", "validation_winter_days")
+                },
             }
         )
         # Test results, and the validation error of every alpha that was tried (the
         # winter policy has none of its own: its parts are logged in their own runs).
         mlflow.log_metrics(flat_metrics(result["evaluation"]))
         mlflow.log_metrics({f"validation_mae_alpha_{a:g}": error for a, error in result["validation_mae"].items()})
-        # The validation MAE of the procedure and of the two free forecasts (check G1).
-        mlflow.log_metrics({key: summary[key] for key in ("validation_mae", "validation_mae_persistence", "validation_mae_row3")})
+        # The validation MAE of the procedure and of the two free forecasts (check G1), and
+        # of the procedure and persistence on the winter days only (check G6). Logged for
+        # every run, so the model page shows that the full model alone loses in winter.
+        mlflow.log_metrics(
+            {
+                key: summary[key]
+                for key in (
+                    "validation_mae",
+                    "validation_mae_persistence",
+                    "validation_mae_row3",
+                    "validation_mae_winter",
+                    "validation_mae_winter_persistence",
+                )
+            }
+        )
         # The tables behind the numbers, to read or compare later.
         mlflow.log_text(result["evaluation"].to_csv(), "evaluation.csv")
         mlflow.log_text(result["forecast"].to_frame().join(rows[["water_last", "label_water_mean_d1"]]).to_csv(), "test_forecasts.csv")

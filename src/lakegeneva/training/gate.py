@@ -1,6 +1,6 @@
 """The promotion gate: may a new model version become the champion?
 
-Five checks, and the new version becomes the champion only if all of them pass:
+Six checks, and the new version becomes the champion only if all of them pass:
 
 - G1, validation: the training procedure beats the two free forecasts (plain
   persistence and persistence + the average change) on the validation days.
@@ -15,6 +15,9 @@ Five checks, and the new version becomes the champion only if all of them pass:
 - G5, fresh data: the row of the issue day D is ready for the newest evening (the
   same check as check_fresh.py) AND the newest label is recent, so the new version
   did not learn from a table that stopped growing.
+- G6, winter: on the validation days whose forecast day is in December to February,
+  the procedure is not worse than plain persistence (MS3 editorial point A2: the full
+  model alone lost to persistence there, and G1 over the whole year did not see it).
 
 No check reads a label of a test day (21.01.2025 onwards). The test days are only for
 reporting the result (README, MLflow), never for a decision.
@@ -49,7 +52,7 @@ from zoneinfo import ZoneInfo  # the Swiss clock
 import numpy as np  # np.isfinite on many numbers at once
 import pandas as pd  # the feature table and the forecasts
 
-from lakegeneva.common import baselines, features, forecasting  # shared definitions
+from lakegeneva.common import baselines, features, forecasting, winter_policy  # shared definitions; the winter months
 from lakegeneva.features import check_fresh  # the issue-day check of the feature pipeline
 from lakegeneva.training import experiments, train  # row 3 (persistence + the average change); the scored days
 
@@ -81,14 +84,19 @@ NEWEST_DAYS = 7
 # labels stopped coming although the features did not (review of 18.11.2026: with
 # fresh features and no new label for 37 days, the gate still passed).
 MAX_LABEL_AGE_DAYS = 5
+# G6 has no number of its own: the winter MAE may be at most persistence's, the same
+# rule that made option B eligible in question 7 of experiments.py (fixed and committed
+# on 19.12.2026 before it was run). No tolerance: a model that is worse than "no
+# change" in the winter should not be served there.
 
-# The five checks, in the order they run, with the names used in the MLflow tags.
+# The six checks, in the order they run, with the names used in the MLflow tags.
 CHECKS = (
     "g1_validation_vs_free_forecasts",
     "g2_validation_vs_champion",
     "g3_shadow_vs_champion",
     "g4_plausible_change",
     "g5_fresh_data",
+    "g6_winter_vs_persistence",
 )
 
 
@@ -165,17 +173,28 @@ def validation_summary(rows: pd.DataFrame, forecast: pd.Series) -> dict:
     # two fingerprints, and a run on GitHub (Linux) could never be compared with a run
     # on a laptop (Windows) (review of 18.11.2026).
     text = part[[features.LABEL, "water_last"]].to_csv(float_format="%.6f", lineterminator="\n")
+    # The winter days for G6: by the month of the day that is forecast (tomorrow), with
+    # the same function as the winter policy, so G6 judges exactly the days on which the
+    # water-only model answers. On today's data: 51 days, forecasts for 01.12.2024 to
+    # 20.01.2025 (the validation year has no February with a forecast).
+    winter = winter_policy.in_winter(winter_policy.forecast_month(part.index))
+    error = (forecast - truth).abs()
+    persistence_error = (baselines.persistence(part) - truth).abs()
     # skipna=False: one forecast that is not a number makes the MAE "not a number" too,
-    # so G1 and G2 say no. A plain .mean() would quietly skip that day and compute the
-    # MAE on the other days, and the gate could pass (found in a review on 17.11.2026).
+    # so G1, G2 and G6 say no. A plain .mean() would quietly skip that day and compute
+    # the MAE on the other days, and the gate could pass (found in a review on 17.11.2026).
     return {
         "validation_days": len(part),
         "validation_first": part.index.min().date().isoformat() if len(part) else "none",
         "validation_last": part.index.max().date().isoformat() if len(part) else "none",
         "validation_md5": hashlib.md5(text.encode("utf-8")).hexdigest(),
-        "validation_mae": float((forecast - truth).abs().mean(skipna=False)),
-        "validation_mae_persistence": float((baselines.persistence(part) - truth).abs().mean(skipna=False)),
+        "validation_mae": float(error.mean(skipna=False)),
+        "validation_mae_persistence": float(persistence_error.mean(skipna=False)),
         "validation_mae_row3": float((row3 - truth).abs().mean(skipna=False)),
+        # G6: the same numbers on the winter days only (NaN if there is none: then G6 says no).
+        "validation_winter_days": int(winter.sum()),
+        "validation_mae_winter": float(error[winter].mean(skipna=False)),
+        "validation_mae_winter_persistence": float(persistence_error[winter].mean(skipna=False)),
     }
 
 
@@ -278,6 +297,24 @@ def check_fresh_data(last_label: pd.Timestamp, table: pd.DataFrame, time: dt.dat
     return True, f"passed: {text}; newest label {label_age} days old"
 
 
+def check_winter(summary: dict) -> tuple[bool, str]:
+    """G6: on the winter validation days the procedure is not worse than plain persistence."""
+    # Why: over the whole validation year (G1) the full model beat persistence, but on
+    # its 51 winter days it was worse (0.1552 against 0.1149 degC, question 7). G1 could
+    # not see it, because the other 223 days made up for it (MS3 editorial point A2).
+    # Fail-closed: no winter day, or a number that is missing, is a "no". A procedure
+    # whose winter cannot be judged must not be served in the winter.
+    days = summary.get("validation_winter_days", 0)
+    mae, persistence = summary.get("validation_mae_winter"), summary.get("validation_mae_winter_persistence")
+    if not is_number(days) or days <= 0:
+        return False, "failed: no winter day among the validation days"
+    if not (is_number(mae) and is_number(persistence)):
+        return False, "failed: a winter MAE is missing"
+    if mae <= persistence:
+        return True, f"passed: {mae:.4f} <= persistence {persistence:.4f} on {days} winter days"
+    return False, f"failed: {mae:.4f} > persistence {persistence:.4f} on {days} winter days"
+
+
 def run_checks(
     summary: dict,
     candidate: forecasting.TablePredictor | forecasting.RegisteredPredictor,
@@ -285,7 +322,7 @@ def run_checks(
     table: pd.DataFrame,
     last_label: pd.Timestamp,
 ) -> dict:
-    """All five checks on the REGISTERED candidate (loaded back from MLflow). Returns check -> text."""
+    """All six checks on the REGISTERED candidate (loaded back from MLflow). Returns check -> text."""
     # candidate: the model as it was loaded back from the registry, so the checks test
     # the artifact that would become the champion, not only the object in memory.
     # champion: None if it is confirmed that there is no champion; otherwise a dict with
@@ -304,8 +341,9 @@ def run_checks(
         check_shadow(candidate_forecast, champion_forecast),
         check_plausible(candidate_forecast, newest),
         check_fresh_data(last_label, table, now()),
+        check_winter(summary),
     ]
-    # strict=True: five names for five results, or an error (never a check dropped quietly).
+    # strict=True: six names for six results, or an error (never a check dropped quietly).
     return {name: text for name, (_, text) in zip(CHECKS, results, strict=True)}
 
 
