@@ -41,6 +41,22 @@ on:
         description: "Run as the catch-up run (the pipeline runs only if the last evening is not on time yet)"
         type: boolean
         default: false
+      # Who started the run, written into every attempt and forecast file, so the
+      # publication count of MS3 editorial point A1 can tell the planned runs from runs
+      # started by hand (review of 19.12.2026). The scheduler in Google Cloud sends
+      # "cloud-scheduler"; a click on "Run workflow" leaves "manual".
+      source:
+        description: "Who starts this run (leave manual when you start it yourself)"
+        type: choice
+        options: [manual, cloud-scheduler]
+        default: manual
+      # When the scheduler in Google Cloud asked GitHub to start the run (UTC). Empty
+      # for a manual run. Kept apart from GitHub's own creation time of the run, so a
+      # delay shows on which side it happened (review of 20.12.2026).
+      requested_at:
+        description: "Only for the scheduler: when it asked for this run (UTC)"
+        type: string
+        default: ""
 
 # Never two runs at the same time: a second run waits until the first one is done,
 # so two runs can never push two different data versions over each other.
@@ -297,12 +313,30 @@ jobs:
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Less than the workflow's "contents: write": this job never pushes. It only reads
+    # the code and the facts of its own run (actions: read, for the creation time below).
+    permissions:
+      contents: read
+      actions: read
     steps:
-      # The start of this job, written into the forecast file (MS3 editorial point A1:
-      # when do the forecasts really come?).
-      - name: Note when this job started
+      # The start of this job and the time GitHub created the run, written into the
+      # forecast and attempt files (MS3 editorial point A1: when do the forecasts really
+      # come, and where does the time go?). GitHub gives the creation time only through
+      # its API. If that fails, "unknown" is written and the forecast goes on.
+      - name: Note when this job started and when GitHub created the run
         id: start
-        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          # At most 10 seconds; a failed call becomes "unknown". The answer replaces
+          # CREATED only when the call worked: an error answer can print text ("null")
+          # before failing, and two lines would break the output file and stop the job
+          # before the forecast (reviews of 20.12.2026).
+          CREATED=$(timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) || CREATED=unknown
+          # Only one clean time stamp like 2026-12-20T19:17:05Z may go to the output.
+          [[ "$CREATED" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || CREATED=unknown
+          echo "created=$CREATED" >> "$GITHUB_OUTPUT"
 
       # The branch tip NOW: it holds the data version that the job "features" has just
       # pushed. fetch-depth: 0 gets the whole history, so the forecast can name the
@@ -349,6 +383,10 @@ jobs:
           MLFLOW_TRACKING_USERNAME: mariamicioni
           MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
           JOB_STARTED_AT: ${{ steps.start.outputs.at }}
+          RUN_CREATED_AT: ${{ steps.start.outputs.created }}
+          # "github-schedule" for GitHub's own timetable, otherwise the input "source".
+          RUN_SOURCE: ${{ github.event_name == 'schedule' && 'github-schedule' || inputs.source || 'manual' }}
+          REQUESTED_AT: ${{ inputs.requested_at }}
           FORECAST_SCHEDULE: ${{ github.event.schedule }}
           LAST_CHANCE: ${{ github.event.schedule == '0 3 * * *' || inputs.catch_up == true }}
           SERVICE_DAY: ${{ needs.ready.outputs.service }}

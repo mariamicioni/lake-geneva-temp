@@ -15,10 +15,12 @@ Every evening, after the feature pipeline has stored the new data version (job
      and the gate (forecasting.temperature_for_rows),
   6. writes one file into the bucket, gs://lake-geneva-temp-data/forecasts/<S>.json,
      that can be created but never replaced. The bucket's own creation time of the
-     file is the publication time.
+     file is the publication time; the promise is "before midnight" (PROMISE below),
+  7. leaves one attempt file under attempts/<S>/ for EVERY run, also one that
+     publishes nothing: who started it, when, what happened (MS3 editorial point A1).
 
     python -m lakegeneva.inference.predict                        # into the bucket
-    python -m lakegeneva.inference.predict --store forecasts      # into a local folder (a test run)
+    python -m lakegeneva.inference.predict --store test_run       # into test_run/forecasts and test_run/attempts
     python -m lakegeneva.inference.predict --last-chance          # the catch-up run: a delayed evening is an error
     python -m lakegeneva.inference.predict --service-day 2026-12-20  # the evening decided by the workflow
 """
@@ -46,7 +48,7 @@ import os  # the facts of the GitHub run (environment variables)
 import sys  # sys.exit: the exit code that turns the job red or green
 from collections.abc import Callable  # type hint: the functions that load the champion and read the clock
 from pathlib import Path  # the local folder of a test run
-from typing import Protocol  # type hint: what a store must be able to do
+from typing import NamedTuple, Protocol  # the result of publish; what a store must be able to do
 from zoneinfo import ZoneInfo  # the Swiss clock: when the forecast day is over
 
 import pandas as pd  # the feature table
@@ -62,22 +64,47 @@ PREFIX = "forecasts"
 # The layout of a forecast file. A reader (UI, monitoring) can check it, and a later
 # change of the layout gets a new number instead of silently new meanings.
 SCHEMA_VERSION = 1
+# Every run of this script leaves one small attempt file under attempts/<S>/ (MS3
+# editorial point A1: "log start times"): who started the run, when, what happened and
+# how many readings there were. A run that publishes nothing (pending, already, error)
+# leaves one too, so a late or missing forecast shows WHY. Create-only, like forecasts.
+ATTEMPTS_PREFIX = "attempts"
+ATTEMPT_SCHEMA_VERSION = 1
+# The promised publication time (MS3 editorial point A1), fixed on 20.12.2026 before any
+# evening was counted: the forecast for tomorrow is in the bucket before midnight, Swiss
+# time, at the end of the issue evening S. Measured with the bucket's own creation time
+# of the forecast file. A later forecast (still before the forecast day is over) is
+# "late"; no file at all is "missing".
+PROMISE = "before midnight, Swiss time, at the end of the issue evening"
 
 
 class ForecastError(Exception):
     """The forecast must not be published: the job turns red, nothing is written."""
 
 
+class Result(NamedTuple):
+    """What publish did. outcome: "published", "already" or "pending"; text: for the log;
+    stored_at: the bucket's creation time of the forecast file of S, whether THIS run
+    stored it ("published") or an earlier one ("already"); None while there is none."""
+
+    outcome: str
+    text: str
+    stored_at: dt.datetime | None = None
+
+
 class Store(Protocol):
-    """Where the forecasts are kept: the bucket, or a local folder for test runs."""
+    """Where files are kept: the bucket, or a local folder for test runs. Files are named
+    like "2026-12-20.json" (a forecast) or "2026-12-20/20261220T191702Z_123_1.json" (an attempt)."""
 
-    def exists(self, day: dt.date) -> bool: ...
+    def exists(self, name: str) -> bool: ...
 
-    def read(self, day: dt.date) -> str: ...
+    def read(self, name: str) -> str: ...
 
-    def create(self, day: dt.date, text: str) -> dt.datetime | None: ...
+    def create(self, name: str, text: str) -> dt.datetime | None: ...
 
-    def where(self, day: dt.date) -> str: ...
+    def created(self, name: str) -> dt.datetime | None: ...
+
+    def where(self, name: str) -> str: ...
 
 
 def file_name(day: dt.date) -> str:
@@ -86,24 +113,25 @@ def file_name(day: dt.date) -> str:
 
 
 class LocalStore:
-    """Forecast files in a local folder (test runs and the tests). Create-only, like the bucket."""
+    """Files in a local folder (test runs and the tests). Create-only, like the bucket."""
 
     def __init__(self, folder: Path | str) -> None:
         self.folder = Path(folder)
 
-    def where(self, day: dt.date) -> str:
-        return str(self.folder / file_name(day))
+    def where(self, name: str) -> str:
+        return str(self.folder / name)
 
-    def exists(self, day: dt.date) -> bool:
-        return (self.folder / file_name(day)).exists()
+    def exists(self, name: str) -> bool:
+        return (self.folder / name).exists()
 
-    def read(self, day: dt.date) -> str:
-        return (self.folder / file_name(day)).read_text(encoding="utf-8")
+    def read(self, name: str) -> str:
+        return (self.folder / name).read_text(encoding="utf-8")
 
-    def create(self, day: dt.date, text: str) -> dt.datetime | None:
+    def create(self, name: str, text: str) -> dt.datetime | None:
         """Write the file only if it does not exist yet. Returns its creation time, or None if it existed (unchanged)."""
-        self.folder.mkdir(parents=True, exist_ok=True)
-        path = self.folder / file_name(day)
+        path = self.folder / name
+        # An attempt file sits in a sub-folder per evening: create that folder too.
+        path.parent.mkdir(parents=True, exist_ok=True)
         try:
             # Mode "x": create, or fail if the file exists. Never "w", which overwrites.
             with open(path, "x", encoding="utf-8", newline="\n") as file:
@@ -111,11 +139,16 @@ class LocalStore:
         except FileExistsError:
             return None
         # The time the file system gives the written file (the local "bucket time").
-        return dt.datetime.fromtimestamp(path.stat().st_mtime, dt.UTC)
+        return self.created(name)
+
+    def created(self, name: str) -> dt.datetime | None:
+        """When the file was written (None: there is no such file)."""
+        path = self.folder / name
+        return dt.datetime.fromtimestamp(path.stat().st_mtime, dt.UTC) if path.exists() else None
 
 
 class BucketStore:
-    """Forecast files in the project's bucket on Google Cloud Storage. Create-only."""
+    """Files in the project's bucket on Google Cloud Storage, under one prefix. Create-only."""
 
     def __init__(self, bucket: str = BUCKET, prefix: str = PREFIX, client: object | None = None) -> None:
         # Imported here: only this store needs the package, a local test run does not.
@@ -127,23 +160,23 @@ class BucketStore:
         self.name = bucket
         self.prefix = prefix
 
-    def path(self, day: dt.date) -> str:
-        return f"{self.prefix}/{file_name(day)}"
+    def path(self, name: str) -> str:
+        return f"{self.prefix}/{name}"
 
-    def where(self, day: dt.date) -> str:
-        return f"gs://{self.name}/{self.path(day)}"
+    def where(self, name: str) -> str:
+        return f"gs://{self.name}/{self.path(name)}"
 
-    def exists(self, day: dt.date) -> bool:
-        return self.bucket.blob(self.path(day)).exists()
+    def exists(self, name: str) -> bool:
+        return self.bucket.blob(self.path(name)).exists()
 
-    def read(self, day: dt.date) -> str:
-        return self.bucket.blob(self.path(day)).download_as_text(encoding="utf-8")
+    def read(self, name: str) -> str:
+        return self.bucket.blob(self.path(name)).download_as_text(encoding="utf-8")
 
-    def create(self, day: dt.date, text: str) -> dt.datetime | None:
+    def create(self, name: str, text: str) -> dt.datetime | None:
         """Upload the file only if no file of that name exists. Returns the bucket's creation time, or None if it existed."""
         from google.api_core.exceptions import PreconditionFailed
 
-        blob = self.bucket.blob(self.path(day))
+        blob = self.bucket.blob(self.path(name))
         try:
             # if_generation_match=0: "only if there is no object with this name yet". The
             # bucket itself checks it, in the same step as the upload, so two runs at the
@@ -156,6 +189,11 @@ class BucketStore:
         if blob.time_created is None:
             blob.reload()
         return blob.time_created
+
+    def created(self, name: str) -> dt.datetime | None:
+        """The bucket's creation time of an existing file (None: there is no such file)."""
+        blob = self.bucket.get_blob(self.path(name))
+        return blob.time_created if blob is not None else None
 
 
 def now() -> dt.datetime:
@@ -202,16 +240,33 @@ def end_of_day(day: dt.date) -> dt.datetime:
     return dt.datetime.combine(day + dt.timedelta(days=1), dt.time(0, 0), tzinfo=ZoneInfo(features.TIMEZONE))
 
 
+def promised_by(service: dt.date) -> dt.datetime:
+    """The latest publication time the promise allows for the forecast of evening S: midnight at its end, Swiss time."""
+    return end_of_day(service)
+
+
+def on_time(published: dt.datetime, service: dt.date) -> bool:
+    """Was the forecast of S published as promised (PROMISE)? `published`: the bucket's creation time."""
+    return published < promised_by(service)
+
+
 def run_facts() -> dict:
     """The facts of the GitHub run that publishes (MS3 editorial point A1: start times and triggers)."""
     # GitHub sets GITHUB_EVENT_NAME, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT itself; the
-    # workflow adds the start of the job and the cron line of a scheduled run. On a
-    # laptop they are missing: then the file says so.
+    # workflow adds the rest. On a laptop they are missing: then the file says so.
+    # Four separate times, so a late forecast shows where the time went (review of
+    # 20.12.2026): when the scheduler asked GitHub (requested), when GitHub created the
+    # run (created), when this job started, and - in the forecast file's storage facts -
+    # when the bucket stored the forecast.
     return {
         "trigger": os.environ.get("GITHUB_EVENT_NAME", "not on GitHub"),
+        # Who started the run: "cloud-scheduler", "github-schedule" or "manual".
+        "source": os.environ.get("RUN_SOURCE") or "unknown",
         "schedule": os.environ.get("FORECAST_SCHEDULE") or "none",
         "github_run_id": os.environ.get("GITHUB_RUN_ID", "none"),
         "github_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "none"),
+        "requested_at_utc": os.environ.get("REQUESTED_AT") or "none",
+        "run_created_at_utc": os.environ.get("RUN_CREATED_AT") or "unknown",
         "job_started_at_utc": os.environ.get("JOB_STARTED_AT", "unknown"),
     }
 
@@ -274,8 +329,8 @@ def publish(
     facts: dict | None = None,
     service: dt.date | None = None,
     clock: Callable[[], dt.datetime] | None = None,
-) -> tuple[str, str]:
-    """Publish the forecast of the service evening, once. Returns (outcome, text).
+) -> Result:
+    """Publish the forecast of the service evening, once. Returns a Result (outcome, text, published_at).
 
     outcome: "published", "already" (a sound file for S exists, nothing changed) or
     "pending" (a delayed evening: no inputs for tomorrow yet, nothing written). Raises
@@ -298,9 +353,14 @@ def publish(
     # counts. Asking "is the newest issue day published?" instead would see YESTERDAY's
     # file on a delayed evening and stop green, while tonight's forecast was never made
     # (found in the reviews of 19.12.2026).
-    if store.exists(service):
-        check_published(store.read(service), service)
-        return "already", f"the forecast of {service:%d.%m.%Y} is already published: {store.where(service)}"
+    name = file_name(service)
+    if store.exists(name):
+        check_published(store.read(name), service)
+        # Its storage time goes into this run's attempt file too: then every attempt
+        # carries the real publication time (review of 20.12.2026).
+        return Result(
+            "already", f"the forecast of {service:%d.%m.%Y} is already published: {store.where(name)}", store.created(name)
+        )
     # 2. Only a data version that DVC proves and a commit or tag gives back, like a
     #    registered model (track.py): every forecast names exactly the data it used.
     if not feature_store.is_proven(data):
@@ -317,7 +377,7 @@ def publish(
     if delayed:
         if last_chance:
             raise ForecastError(f"still delayed in the catch-up run, so no forecast of {target:%d.%m.%Y}: {text}")
-        return "pending", text
+        return Result("pending", text)
     # 4. The champion, by its version number.
     model = champion()
     # A model for issue day D may only have learned from rows up to D-2: the label of
@@ -378,18 +438,91 @@ def publish(
     #    faster; it can also be this run's own upload, when the bucket library tried
     #    again because the answer to the first try was lost (a create-only upload is
     #    tried again, and the bucket then refuses the second try).
-    created = store.create(service, json.dumps(record, indent=2) + "\n")
+    created = store.create(name, json.dumps(record, indent=2) + "\n")
     if created is None:
-        check_published(store.read(service), service)
-        return "already", (
+        check_published(store.read(name), service)
+        # With a lost answer to this run's own upload, the file IS this run's forecast:
+        # its storage time is kept, so the evidence of the publication is not lost
+        # (review of 20.12.2026; the report reads the forecast files' own times anyway).
+        return Result(
+            "already",
             f"another run (or a retried upload of this run) published the forecast of {service:%d.%m.%Y} first: "
-            f"{store.where(service)}"
+            f"{store.where(name)}",
+            store.created(name),
         )
-    return "published", (
+    promise = "on time" if on_time(created, service) else "LATE (promise: " + PROMISE + ")"
+    return Result(
+        "published",
         f"forecast for {target:%d.%m.%Y}: {forecast:.2f} degC (persistence {record['persistence_degC']:.2f}), "
         f"{model['name']} v{model['version']} ({record['model']['part']}), data {data.get('data_tag')}; "
-        f"published {created.astimezone(dt.UTC).isoformat(timespec='seconds')} (storage time): {store.where(service)}"
+        f"published {created.astimezone(dt.UTC).isoformat(timespec='seconds')} (storage time), {promise}: "
+        f"{store.where(name)}",
+        created,
     )
+
+
+def attempt_name(service: dt.date, logged: dt.datetime, facts: dict) -> str:
+    """The name of an attempt file: one per run, in a folder per evening, in the order of the runs."""
+    # The time first, so the files of one evening are listed in the order of the runs.
+    # The GitHub run number and its attempt (a re-run of the same run is attempt 2) make
+    # the name unique; a laptop run uses its process number instead.
+    run = facts.get("github_run_id", "none")
+    who = f"local-{os.getpid()}" if run == "none" else f"{run}_{facts.get('github_run_attempt', 'none')}"
+    return f"{service.isoformat()}/{logged.astimezone(dt.UTC):%Y%m%dT%H%M%SZ}_{who}.json"
+
+
+def live_readings() -> int | None:
+    """The readings before 18:00 that BAFU itself had for S when the job "ready" asked it (None: not asked)."""
+    # Set by the workflow from the job "ready". It is not the count in the stored table:
+    # when "ready" decides that BAFU is not ready yet, the table is not rebuilt, so only
+    # this number shows how far BAFU was (review of 20.12.2026).
+    value = os.environ.get("BAFU_READINGS", "")
+    return int(value) if value.isdigit() else None
+
+
+def attempt_record(
+    service: dt.date,
+    result: Result,
+    started: dt.datetime,
+    last_chance: bool,
+    readings: int | None,
+    facts: dict,
+    logged: dt.datetime,
+) -> dict:
+    """The attempt file of one run: what it tried for evening S, when, and what happened."""
+    stored = result.stored_at
+    return {
+        "schema_version": ATTEMPT_SCHEMA_VERSION,
+        "service_day": service.isoformat(),
+        "target_day": (service + dt.timedelta(days=1)).isoformat(),
+        # published / already / pending / error, and the reason in words.
+        "outcome": result.outcome,
+        "text": result.text,
+        "last_chance": last_chance,
+        "promise": PROMISE,
+        "promised_by_utc": promised_by(service).astimezone(dt.UTC).isoformat(timespec="seconds"),
+        # The bucket's creation time of the forecast file of S as this run found or made
+        # it ("outcome" says which), and whether that kept the promise. None: no file yet.
+        "forecast_stored_at_utc": stored.astimezone(dt.UTC).isoformat(timespec="seconds") if stored else None,
+        "on_time": on_time(stored, service) if stored else None,
+        # Two counts of the readings of S before 18:00: in the table this run used, and at
+        # BAFU itself when the job "ready" asked (None if this run did not read them).
+        "readings_stored_table": readings,
+        "readings_bafu_live": live_readings(),
+        "started_at_utc": started.astimezone(dt.UTC).isoformat(timespec="seconds"),
+        "logged_at_utc": logged.astimezone(dt.UTC).isoformat(timespec="seconds"),
+        "code_commit": track.git_commit(),
+        "run": facts,
+    }
+
+
+def write_attempt(store: Store, name: str, record: dict) -> None:
+    """Store the attempt file. A failure only warns: the forecast itself matters more than its log."""
+    try:
+        if store.create(name, json.dumps(record, indent=2) + "\n") is None:
+            print(f"::warning title=Attempt not logged::{store.where(name)} exists already")
+    except Exception as problem:  # any failure of the log must not hide the outcome of the forecast itself
+        print(f"::warning title=Attempt not logged::{type(problem).__name__}: {problem}")
 
 
 def main() -> None:
@@ -401,22 +534,48 @@ def main() -> None:
         "--service-day", type=dt.date.fromisoformat, help="the service evening S, YYYY-MM-DD (default: from the clock)"
     )
     args = parser.parse_args()
-    store = LocalStore(args.store) if args.store else BucketStore()
-    # The checked-out data version (dvc pull in the workflow), with its proof.
-    table, data = feature_store.load_features()
+    started = now()
+    # The evening is named here (not only inside publish), so that also a run that fails
+    # before publish leaves its attempt file in the folder of the right evening.
+    service = args.service_day or check_fresh.service_day(started)
+    facts = run_facts()
+    if args.store:
+        # A test run: the same two folders as in the bucket, inside the given folder.
+        forecasts, attempts = LocalStore(Path(args.store) / PREFIX), LocalStore(Path(args.store) / ATTEMPTS_PREFIX)
+    else:
+        forecasts, attempts = BucketStore(), BucketStore(prefix=ATTEMPTS_PREFIX)
+    readings = None
+
+    def log(result: Result) -> None:
+        # One clock reading for both, so the file name and "logged_at_utc" always agree.
+        logged = now()
+        record = attempt_record(service, result, started, args.last_chance, readings, facts, logged)
+        write_attempt(attempts, attempt_name(service, logged, facts), record)
+
     try:
-        outcome, text = publish(
-            store, table, data, now(), last_chance=args.last_chance, champion=load_champion, service=args.service_day
+        # The checked-out data version (dvc pull in the workflow), with its proof.
+        table, data = feature_store.load_features()
+        readings = check_fresh.readings_before_cutoff(table, service)
+        result = publish(
+            forecasts, table, data, started, last_chance=args.last_chance, champion=load_champion, facts=facts, service=service
         )
     except ForecastError as problem:
+        log(Result("error", str(problem)))
         # Red job: GitHub sends an email. "::error" puts the text in the run summary.
         print(f"::error title=No forecast published::{problem}")
         sys.exit(1)
-    if outcome == "pending":
-        # Green, with a warning in the run summary: the catch-up run tries again.
-        print(f"::warning title=Forecast pending::{text}")
+    except Exception as problem:
+        # Anything else (DagsHub does not answer, the bucket cannot be reached ...) is
+        # logged as an error too, then raised again, so the job turns red with the full
+        # traceback (review of 20.12.2026: not only ForecastError).
+        log(Result("error", f"{type(problem).__name__}: {problem}"))
+        raise
+    log(result)
+    if result.outcome == "pending":
+        # Green, with a warning in the run summary: a later try or the catch-up run tries again.
+        print(f"::warning title=Forecast pending::{result.text}")
     else:
-        print(text)
+        print(result.text)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,8 @@ mlruns/
 # forecast files of a local test run (predict.py --store forecasts): they hold real
 # feature values, and the real ones live in the bucket (gs://.../forecasts/)
 /forecasts/
+# the folder of the example test run (predict.py --store test_run): forecasts/ and attempts/
+/test_run/
 # the local MLflow database (runs without DagsHub)
 mlflow.db
 mlartifacts/

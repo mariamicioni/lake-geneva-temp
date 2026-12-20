@@ -136,3 +136,60 @@ def test_the_evening_is_decided_once_and_handed_to_the_forecast():
     assert fresh["env"]["SERVICE_DAY"] == "${{ needs.ready.outputs.service }}"
     assert 'if [ -n "$SERVICE_DAY" ]; then ARGS="--service-day $SERVICE_DAY"; fi' in fresh["run"]
     assert "python -m lakegeneva.features.check_fresh $ARGS" in fresh["run"]
+
+
+def test_the_forecast_job_only_reads():
+    # It never pushes: less than the workflow's "contents: write". actions: read lets it
+    # ask GitHub when the run was created (MS3 editorial point A1).
+    assert job()["permissions"] == {"contents": "read", "actions": "read"}
+
+
+def test_every_run_notes_its_times_and_who_started_it():
+    start = step("Note when this job started")
+    assert start["id"] == "start"
+    assert start["env"]["GH_TOKEN"] == "${{ github.token }}"
+    # GitHub's creation time of the run, from its API; "unknown" if that fails, so the
+    # forecast is never blocked by its own log. The fallback replaces the whole answer
+    # (an error answer can print "null" first), and only one clean time stamp passes
+    # (reviews of 20.12.2026: two lines in the output file stopped the job).
+    assert (
+        'CREATED=$(timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) '
+        "|| CREATED=unknown" in start["run"]
+    )
+    assert '[[ "$CREATED" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || CREATED=unknown' in start["run"]
+    assert start["run"].index("|| CREATED=unknown") < start["run"].index('echo "created=$CREATED"')
+    assert 'echo "created=$CREATED" >> "$GITHUB_OUTPUT"' in start["run"]
+    env = step("Forecast tomorrow")["env"]
+    assert env["RUN_CREATED_AT"] == "${{ steps.start.outputs.created }}"
+    assert env["REQUESTED_AT"] == "${{ inputs.requested_at }}"
+    inputs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))[True]["workflow_dispatch"]["inputs"]
+    assert inputs["source"] == {
+        "description": "Who starts this run (leave manual when you start it yourself)",
+        "type": "choice",
+        "options": ["manual", "cloud-scheduler"],
+        "default": "manual",
+    }
+    assert inputs["requested_at"]["type"] == "string" and inputs["requested_at"]["default"] == ""
+
+
+@pytest.mark.parametrize(
+    ("event", "source", "expected"),
+    [
+        ("schedule", "", "github-schedule"),
+        ("workflow_dispatch", "cloud-scheduler", "cloud-scheduler"),
+        ("workflow_dispatch", "manual", "manual"),
+        # An old manual run without the input (or a re-run of one) still says "manual".
+        ("workflow_dispatch", "", "manual"),
+    ],
+)
+def test_the_source_of_a_run_is_named_from_the_real_expression(event, source, expected):
+    # The GitHub expression of the workflow, turned into Python word by word (like runs()
+    # above): "a && b || c" picks b when a is true, otherwise c. An empty text counts as false.
+    expression = step("Forecast tomorrow")["env"]["RUN_SOURCE"].strip()
+    assert expression.startswith("${{") and expression.endswith("}}")
+    expression = expression[3:-2]
+    for github, python in (("&&", " and "), ("||", " or "), ("github.event_name", "event"), ("inputs.source", "source")):
+        expression = expression.replace(github, python)
+    names = set(re.findall(r"[A-Za-z_]+", re.sub(r"'[^']*'", "", expression)))
+    assert names <= {"and", "or", "event", "source"}, names
+    assert eval(expression, {"__builtins__": {}}, {"event": event, "source": source}) == expected
