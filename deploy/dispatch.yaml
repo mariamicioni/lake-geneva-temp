@@ -55,16 +55,27 @@ main:
     - refuse_unknown_job:
         switch:
           - condition: ${not(job_name in jobs)}
-            raise: ${"unknown job " + job_name + " (only evening, morning or retrain)"}
+            steps:
+              - stop_unknown_job:
+                  raise: ${"unknown job " + job_name + " (only evening, morning or retrain)"}
 
-    # 3. The time of the request, by the Workflow's own clock (UTC), for the attempt
-    #    files (requested_at). time.format gives e.g. "2026-12-21T19:12:03.123456Z",
-    #    so the characters 11 and 12 are the UTC hour (text.substring: end excluded).
+    # 3. The time of the request, by the Workflow's own clock, for the attempt files
+    #    (requested_at, e.g. "2026-12-21T19:12:03.123456Z"). sys.now() is the number of
+    #    seconds since 01.01.1970 UTC, so the UTC hour is computed from it, not read
+    #    from the text. The inputs for GitHub: the job's own inputs plus source and
+    #    requested_at. A map can only be written here, as YAML in an assign step: the
+    #    expression language has no map literal (first deploy, 21.12.2026, failed on
+    #    {"source": ...} inside ${...}).
     - note_the_time:
         assign:
           - job: ${jobs[job_name]}
-          - requested_at: ${time.format(sys.now())}
-          - utc_hour: ${int(text.substring(requested_at, 11, 13))}
+          - now_s: ${sys.now()}
+          - requested_at: ${time.format(now_s)}
+          - utc_hour: ${int(now_s / 3600) % 24}
+          - extra_inputs:
+              source: "cloud-scheduler"
+              requested_at: ${requested_at}
+          - github_inputs: ${map.merge(job.inputs, extra_inputs)}
 
     # 4. The summer skip of the evening job (see 1).
     - skip_before_the_evening:
@@ -113,8 +124,7 @@ main:
               User-Agent: "lake-geneva-temp-scheduler"
             body:
               ref: "main"
-              # Quoted: the expression contains ": ", which YAML would read as a new key.
-              inputs: '${map.merge(job.inputs, {"source": "cloud-scheduler", "requested_at": requested_at})}'
+              inputs: ${github_inputs}
             timeout: 30
           result: answer
         retry:

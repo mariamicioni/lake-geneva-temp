@@ -1,5 +1,6 @@
 """Checks of the scheduler in Google Cloud (deploy/). Google cannot run here, so the files are read as YAML and text."""
 # How to run: `uv run pytest` (locally) - CI runs the same on every push.
+import datetime as dt
 import json
 import re
 import shutil
@@ -58,17 +59,21 @@ def test_the_workflow_knows_exactly_three_jobs_and_what_each_starts():
     assert jobs()["retrain"] == {"workflow": "retrain.yml", "inputs": {}, "not_before_utc_hour": -1}
     # An unknown name stops the execution.
     refuse = steps()["refuse_unknown_job"]["switch"][0]
-    assert refuse["condition"] == "${not(job_name in jobs)}" and "raise" in refuse
+    assert refuse["condition"] == "${not(job_name in jobs)}"
+    assert "raise" in refuse["steps"][0]["stop_unknown_job"]
 
 
 def test_every_input_it_sends_is_declared_in_the_github_workflow():
     # GitHub refuses undeclared inputs (HTTP 422). The Workflow adds source and requested_at.
     body = steps()["dispatch"]["try"]["args"]["body"]
     assert body["ref"] == "main"
-    assert body["inputs"] == '${map.merge(job.inputs, {"source": "cloud-scheduler", "requested_at": requested_at})}'
+    assert body["inputs"] == "${github_inputs}"
+    assigned = {key: value for item in steps()["note_the_time"]["assign"] for key, value in item.items()}
+    assert assigned["extra_inputs"] == {"source": "cloud-scheduler", "requested_at": "${requested_at}"}
+    assert assigned["github_inputs"] == "${map.merge(job.inputs, extra_inputs)}"
     files = {"feature-pipeline.yml": FEATURE_PIPELINE, "retrain.yml": RETRAIN}
     for job in jobs().values():
-        assert set(job["inputs"]) | {"source", "requested_at"} <= declared_inputs(files[job["workflow"]])
+        assert set(job["inputs"]) | set(assigned["extra_inputs"]) <= declared_inputs(files[job["workflow"]])
     # "cloud-scheduler" is one of the choices of the input source in both workflows.
     for path in files.values():
         workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -114,11 +119,24 @@ def test_the_summer_skip_follows_the_start_of_the_service_evening():
     # The evening job skips a try before 19:00 UTC, the same hour as check_fresh.
     assert jobs()["evening"]["not_before_utc_hour"] == check_fresh.SCHEDULE_HOUR_UTC
     assigned = {key: value for item in steps()["note_the_time"]["assign"] for key, value in item.items()}
-    assert assigned["requested_at"] == "${time.format(sys.now())}"
-    assert assigned["utc_hour"] == "${int(text.substring(requested_at, 11, 13))}"
-    # time.format gives e.g. 2024-01-10T16:15:54.615087Z (Google's docs): characters 11-12 are the hour.
-    assert "2024-01-10T16:15:54.615087Z"[11:13] == "16"
+    assert assigned["now_s"] == "${sys.now()}"
+    assert assigned["requested_at"] == "${time.format(now_s)}"
+    # The UTC hour from the seconds since 01.01.1970 UTC (no text to parse, so no
+    # leading zero like "08" that could be read wrongly). The same formula in Python:
+    assert assigned["utc_hour"] == "${int(now_s / 3600) % 24}"
+    for moment, hour in [("2026-12-21T19:12:03.5", 19), ("2026-07-01T18:42:00", 18), ("2026-12-22T08:59:59", 8),
+                         ("2026-12-21T23:42:00", 23), ("2026-12-22T00:00:00", 0)]:
+        seconds = dt.datetime.fromisoformat(moment).replace(tzinfo=dt.UTC).timestamp()
+        assert int(seconds / 3600) % 24 == hour
     assert steps()["skip_before_the_evening"]["switch"][0]["condition"] == "${utc_hour < job.not_before_utc_hour}"
+
+
+def test_no_expression_writes_a_map():
+    # Google's expression language has no map literal: {"source": ...} inside ${...}
+    # stopped the first deploy (21.12.2026). Maps are written as YAML in assign steps.
+    expressions = [(place, text) for place, text in strings(steps()) if text.startswith("${")]
+    assert expressions
+    assert [(place, text) for place, text in expressions if "{" in text[2:]] == []
 
 
 def test_the_run_number_is_read_from_the_answer_if_there_is_one():
