@@ -3,6 +3,8 @@
 import re  # finds a schedule line that is active, not inside a comment
 from pathlib import Path
 
+import pytest
+
 from tests.workflow_yaml import crons  # the schedule as GitHub reads it
 
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "retrain.yml"
@@ -101,3 +103,106 @@ def test_a_promotion_by_hand_waits_for_a_running_retrain():
     assert "${{ inputs.version }}" not in next(line for line in run.splitlines() if "run:" in line)
     # ... and the token comes only from the secret.
     assert "MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}" in promote
+
+
+# --- At most one automatic retrain per week (training/week_check.py, reviews of 21.12.2026) ---
+
+
+def jobs() -> dict:
+    """The jobs of the retrain workflow as GitHub reads them."""
+    import yaml  # PyYAML, installed with MLflow
+
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+
+def triggers() -> dict:
+    import yaml
+
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return workflow.get(True, workflow.get("on"))  # PyYAML reads the key `on` as True
+
+
+def evaluate(condition: str, scope: dict, success: str) -> bool:
+    """A GitHub `if:` turned into Python word by word, evaluated with only the names in `scope`.
+
+    success: what success() means for this job, as Python: "True" for a job with no
+    "needs", "(week == 'success')" for the job after the check.
+    """
+    expression = condition.strip()
+    if expression.startswith("${{"):
+        expression = expression.removeprefix("${{").removesuffix("}}")
+    # GitHub's rule: a condition without a status function gets "success() &&" in front,
+    # and success() is false when a job in "needs" was skipped or failed.
+    if not re.search(r"\b(success|failure|always|cancelled)\(\)", expression):
+        expression = f"success() && ({expression})"
+    for github, python in (
+        ("!cancelled()", "True"),  # the run was not cancelled by hand
+        ("success()", success),
+        ("&&", " and "),
+        ("||", " or "),
+        ("needs.week.outputs.needed", "needed"),
+        ("needs.week.result", "week"),
+        ("github.event_name", "event"),
+        ("inputs.source", "source"),
+    ):
+        expression = expression.replace(github, python)
+    names = set(re.findall(r"[A-Za-z_]+", re.sub(r"'[^']*'", "", expression)))
+    assert names <= {"True", "and", "or", *scope}, names
+    return bool(eval(expression, {"__builtins__": {}}, scope))
+
+
+def test_the_scheduler_and_a_person_are_told_apart_by_an_input():
+    inputs = triggers()["workflow_dispatch"]["inputs"]
+    # The Run workflow button defaults to "manual": a person always trains.
+    assert inputs["source"]["type"] == "choice"
+    assert inputs["source"]["options"] == ["manual", "cloud-scheduler"]
+    assert inputs["source"]["default"] == "manual"
+    # The scheduler also sends the time it asked; GitHub refuses undeclared inputs (HTTP 422).
+    assert inputs["requested_at"]["type"] == "string" and inputs["requested_at"]["required"] is False
+    assert set(inputs) == {"source", "requested_at"}
+
+
+@pytest.mark.parametrize(
+    ("event", "source", "expected"),
+    [
+        ("schedule", "", True),  # GitHub's own Monday run (no inputs)
+        ("workflow_dispatch", "cloud-scheduler", True),  # the scheduler in Google Cloud
+        ("workflow_dispatch", "manual", False),  # a person: always trains, no check
+    ],
+)
+def test_only_automatic_runs_check_the_week(event, source, expected):
+    assert "needs" not in jobs()["week"]  # the first job: success() is simply true
+    assert evaluate(jobs()["week"]["if"], {"event": event, "source": source}, "True") is expected
+
+
+@pytest.mark.parametrize(
+    ("week", "needed", "expected"),
+    [
+        ("skipped", "", True),  # a run by hand
+        ("success", "true", True),  # no model promoted this week yet
+        ("success", "false", False),  # this week's model is already promoted: stop, green
+        ("failure", "", True),  # the check job itself broke: train, and show the problem
+        # Only an explicit "false" stops: a check that gave no answer or a strange one
+        # must not skip the retrain silently (review of 21.12.2026).
+        ("success", "", True),
+        # (Not "False": GitHub compares texts without case, so 'False' equals 'false'.)
+        ("success", "maybe", True),
+    ],
+)
+def test_the_training_runs_unless_this_weeks_model_is_promoted(week, needed, expected):
+    train = jobs()["train"]
+    assert train["needs"] == "week"
+    assert evaluate(train["if"], {"week": week, "needed": needed}, "(week == 'success')") is expected
+
+
+def test_the_week_check_never_blocks_the_training_and_needs_no_token():
+    week = jobs()["week"]
+    check = next(s for s in week["steps"] if s.get("id") == "check")
+    assert week["outputs"]["needed"] == "${{ steps.check.outputs.needed }}"
+    # A broken or hanging check means: train (a whole command line, not a comment).
+    commands = [line.strip() for line in check["run"].splitlines() if not line.strip().startswith("#")]
+    assert 'timeout 3m uv run --locked python -m lakegeneva.training.week_check || echo "needed=true" >> "$GITHUB_OUTPUT"' in commands
+    assert week["timeout-minutes"] >= 5
+    # The registry is public to read: the token stays in the one step that writes.
+    assert "MLFLOW_TRACKING_PASSWORD" not in str(week)
+    assert check["env"]["MLFLOW_TRACKING_URI"] == "https://dagshub.com/mariamicioni/lake-geneva-temp.mlflow"

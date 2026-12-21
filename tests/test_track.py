@@ -454,3 +454,101 @@ def test_a_person_can_promote_a_version_by_hand(local_mlflow, trained, monkeypat
     assert local_mlflow.get_model_version_by_alias(track.MODEL_NAME, track.CHAMPION).version in (2, "2")
     # The tag says that a person decided, not the gate.
     assert local_mlflow.get_model_version(track.MODEL_NAME, "2").tags["gate"] == "promoted by hand"
+
+
+# --- The promotion time (tag promoted_at_utc) for the once-per-week rule (review of 21.12.2026) ---
+
+
+def promoted_time(client: mlflow.MlflowClient, number: str) -> str | None:
+    return client.get_model_version(track.MODEL_NAME, number).tags.get(track.PROMOTED_AT)
+
+
+def test_a_promotion_writes_its_time_and_a_refusal_does_not(local_mlflow, trained, monkeypatch):
+    results, rows, data, table = trained
+    before = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    track.track(results, rows, data, table)  # version 1: promoted by the gate
+    stamp = dt.datetime.fromisoformat(promoted_time(local_mlflow, "1"))
+    assert before <= stamp <= dt.datetime.now(dt.UTC) and stamp.tzinfo is not None
+    monkeypatch.setattr(gate, "MAX_SHADOW_DIFFERENCE", -1.0)
+    track.track(results, rows, data, table)  # version 2: refused by the gate
+    assert promoted_time(local_mlflow, "2") is None
+    # A person promotes version 2 by hand: that is a promotion too, with its own time.
+    track.promote_by_hand("2")
+    assert promoted_time(local_mlflow, "2") is not None
+
+
+def test_a_failed_alias_move_leaves_no_promotion_time_and_the_week_check_trains(local_mlflow, trained, monkeypatch):
+    from lakegeneva.training import week_check
+
+    results, rows, data, table = trained
+    track.track(results, rows, data, table)  # version 1: champion
+    # The champion was promoted last week (its time set back by 8 days).
+    last_week = (dt.datetime.now(dt.UTC) - dt.timedelta(days=8)).isoformat(timespec="seconds")
+    local_mlflow.set_model_version_tag(track.MODEL_NAME, "1", track.PROMOTED_AT, last_week)
+
+    # Version 2 passes every check, but moving the alias fails (e.g. DagsHub drops the call).
+    def no_alias(self: mlflow.MlflowClient, name: str, alias: str, number: str) -> None:
+        raise OSError("DagsHub did not answer")
+
+    monkeypatch.setattr(mlflow.MlflowClient, "set_registered_model_alias", no_alias)
+    with pytest.raises(OSError, match="DagsHub did not answer"):
+        track.track(results, rows, data, table)  # the run turns red
+
+    # Version 2 says "passed" (the tag is written before the move) but has no time ...
+    assert local_mlflow.get_model_version(track.MODEL_NAME, "2").tags["gate"] == "passed"
+    assert promoted_time(local_mlflow, "2") is None
+    assert local_mlflow.get_model_version_by_alias(track.MODEL_NAME, track.CHAMPION).version in (1, "1")
+    # ... so the next automatic run trains again, read from the real (local) registry.
+    needed, text = week_check.decide(dt.datetime.now(dt.UTC), week_check.champion_version)
+    assert needed and "the champion v1 was not promoted in week" in text
+
+
+class FlakyClient:
+    """A fake MLflow client whose tag writes fail `failures` times, then work."""
+
+    def __init__(self, failures: int) -> None:
+        self.failures, self.calls, self.tags = failures, 0, {}
+
+    def set_model_version_tag(self, name: str, version: str, key: str, value: str) -> None:
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise OSError("DagsHub did not answer")
+        self.tags[(name, version, key)] = value
+
+
+def test_the_promotion_time_is_tried_again_after_a_short_problem(monkeypatch):
+    pauses = []
+    monkeypatch.setattr(track.time, "sleep", pauses.append)
+    client = FlakyClient(failures=2)
+    track.stamp_promotion(client, "10")
+    # Two failures, the third try works; a pause of 5 s before each new try.
+    assert client.calls == 3 and pauses == [5, 5]
+    assert dt.datetime.fromisoformat(client.tags[(track.MODEL_NAME, "10", track.PROMOTED_AT)]).tzinfo is not None
+
+
+def test_a_promotion_time_that_cannot_be_saved_says_what_to_do(monkeypatch):
+    monkeypatch.setattr(track.time, "sleep", lambda seconds: None)
+    client = FlakyClient(failures=99)
+    with pytest.raises(RuntimeError, match="moved to v8, but its promotion time could not be saved after 3 tries") as error:
+        track.stamp_promotion(client, "8")
+    assert "Promote v8 again (workflow promote.yml)" in str(error.value)
+    assert client.calls == 3  # bounded: no endless retry
+
+
+def test_a_rollback_whose_time_cannot_be_saved_turns_red_with_the_advice(local_mlflow, trained, monkeypatch):
+    results, rows, data, table = trained
+    track.track(results, rows, data, table)  # version 1: champion
+    track.track(results, rows, data, table)  # version 2: champion
+    monkeypatch.setattr(track.time, "sleep", lambda seconds: None)
+    real_tag = mlflow.MlflowClient.set_model_version_tag
+
+    def no_time(self: mlflow.MlflowClient, name: str, version: str, key: str, value: str) -> None:
+        if key == track.PROMOTED_AT:
+            raise OSError("DagsHub did not answer")
+        real_tag(self, name, version, key, value)
+
+    monkeypatch.setattr(mlflow.MlflowClient, "set_model_version_tag", no_time)
+    # Astra's case: the rollback to v1 moves the alias, then DagsHub fails on the time.
+    with pytest.raises(RuntimeError, match="Promote v1 again"):
+        track.promote_by_hand("1")
+    assert local_mlflow.get_model_version_by_alias(track.MODEL_NAME, track.CHAMPION).version in (1, "1")

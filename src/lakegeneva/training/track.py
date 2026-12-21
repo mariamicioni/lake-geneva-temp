@@ -28,7 +28,9 @@ alone.
 # functions and not at the top of this file.
 
 import argparse  # reads the command-line option --promote
+import datetime as dt  # the time of a promotion (tag promoted_at_utc)
 import tempfile  # a folder for the two parts of the winter policy before they go into MLflow
+import time  # a short pause before the stamp of a promotion is written again
 from pathlib import Path  # paths inside that folder
 
 import pandas as pd  # the evaluation tables
@@ -42,6 +44,14 @@ EXPERIMENT = "lake-geneva-temp"
 MODEL_NAME = "lake-geneva-temp"
 # The alias of the model that the live forecast will use (MS4).
 CHAMPION = "champion"
+# The tag with the time the alias REALLY moved to a version (UTC, ISO 8601), written only
+# after the move worked. The tag "gate" is written before the move, so "passed" alone
+# does not prove the promotion: if the move fails, the version says "passed" but is not
+# the champion (review of 21.12.2026). week_check.py reads this tag.
+PROMOTED_AT = "promoted_at_utc"
+# How often the stamp is tried, and the pause between two tries (seconds).
+STAMP_TRIES = 3
+STAMP_PAUSE_S = 5
 # The one result of train.run() that is registered: the served winter policy.
 SERVED = train.POLICY
 # Short metric names for the windows of train.evaluate().
@@ -322,7 +332,32 @@ def decide(
     if promote:
         # Moving the alias is the promotion: the live forecast loads models:/<name>@champion.
         client.set_registered_model_alias(MODEL_NAME, CHAMPION, version)
+        stamp_promotion(client, version)  # only reached if the move worked
     return promote, error
+
+
+def stamp_promotion(client: object, version: str) -> None:
+    """Write the time of the promotion to the version, right after the alias moved to it (3 tries)."""
+    # The alias has already moved when this runs, so the promotion itself is done. But
+    # without its time, a ROLLBACK by hand (to a version promoted in an earlier week)
+    # would look old to week_check.py, and the next automatic retrain could undo it
+    # (review of 21.12.2026). So a short problem at DagsHub gets two more tries, and a
+    # longer one stops with a message that says what to do.
+    # timespec="seconds": e.g. 2026-12-21T07:50:45+00:00, readable on the model page.
+    stamp = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    for attempt in range(1, STAMP_TRIES + 1):
+        try:
+            client.set_model_version_tag(MODEL_NAME, version, PROMOTED_AT, stamp)
+            return
+        except Exception as problem:
+            if attempt == STAMP_TRIES:
+                raise RuntimeError(
+                    f"the alias {CHAMPION} moved to v{version}, but its promotion time could not be saved "
+                    f"after {STAMP_TRIES} tries ({type(problem).__name__}: {problem}). Promote v{version} again "
+                    f"(workflow promote.yml), so that no automatic retrain this week undoes this promotion"
+                ) from problem
+            print(f"saving the promotion time of v{version} failed ({problem}), trying again in {STAMP_PAUSE_S} s", flush=True)
+            time.sleep(STAMP_PAUSE_S)
 
 
 def track(results: dict, rows: pd.DataFrame, data: dict, table: pd.DataFrame) -> dict:
@@ -413,6 +448,7 @@ def promote_by_hand(version: str) -> None:
     client.get_model_version(MODEL_NAME, version)  # stops with an error if the version does not exist
     client.set_model_version_tag(MODEL_NAME, version, "gate", "promoted by hand")
     client.set_registered_model_alias(MODEL_NAME, CHAMPION, version)
+    stamp_promotion(client, version)  # a rollback is a promotion too: no automatic retrain this week undoes it
     print(f"alias {CHAMPION} -> {MODEL_NAME} v{version} (promoted by hand)")
 
 

@@ -4,6 +4,12 @@
 #
 # The training pipeline, once a week on GitHub's machines: the "T" of the FTI
 # architecture retrains on its own, not by hand. One run:
+#   0. if it was started automatically (GitHub's schedule or the scheduler in Google
+#      Cloud), first asks whether this week's retrain already promoted a model (job
+#      "week", src/lakegeneva/training/week_check.py): then it stops, green. So a second
+#      automatic start in the same week does not train again after a promotion
+#      (reviews of 21.12.2026). After an "error" or "failed" gate it does, on purpose.
+#      A run started by hand (source "manual") always trains,
 #   1. gets the newest feature table from the GCS bucket (dvc pull),
 #   2. stops if that table is old (the same freshness check as the feature pipeline),
 #   3. trains the model and tests it day by day (src/lakegeneva/training/train.py),
@@ -34,6 +40,23 @@ on:
     # editorial point A1). And after the morning catch-up runs of the feature pipeline.
     - cron: "37 6 * * 1"
   workflow_dispatch:        # allows a manual run from the Actions tab
+    inputs:
+      # Who starts the run: a person ("manual", the default of the Run workflow button:
+      # it always trains) or the scheduler in Google Cloud ("cloud-scheduler": at most
+      # once per week, like GitHub's schedule). The scheduler starts the run through the
+      # same button (the GitHub API), so only this input tells the two apart. GitHub
+      # refuses a call with inputs the file does not declare (HTTP 422), so both inputs
+      # of the scheduler are declared here.
+      source:
+        description: "Who starts the run (manual: always trains; cloud-scheduler: at most once per week)"
+        type: choice
+        options: [manual, cloud-scheduler]
+        default: manual
+      requested_at:
+        description: "When the scheduler asked for the run (UTC; empty for a manual run)"
+        type: string
+        required: false
+        default: ""
 
 # Never two trainings at the same time: both would register a version and move the alias.
 concurrency:
@@ -45,7 +68,43 @@ permissions:
   contents: read
 
 jobs:
+  # Only in an automatic run: has this week's retrain already promoted a model? Its
+  # answer ("needed") goes to the job "train". A run by hand skips this job.
+  week:
+    if: github.event_name == 'schedule' || inputs.source == 'cloud-scheduler'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      needed: ${{ steps.check.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+      - name: Install the exact versions from uv.lock (with MLflow)
+        run: uv sync --locked
+      # Without the DagsHub token: the registry of this public repository can be read
+      # without it (checked on 21.12.2026), so the token stays in the one step that writes.
+      - name: Has this week's retrain already promoted a model?
+        id: check
+        env:
+          MLFLOW_TRACKING_URI: https://dagshub.com/mariamicioni/lake-geneva-temp.mlflow
+          RUN_SOURCE: ${{ github.event_name == 'schedule' && 'github-schedule' || inputs.source }}
+          REQUESTED_AT: ${{ inputs.requested_at }}
+        run: |
+          echo "Started by $RUN_SOURCE, requested at ${REQUESTED_AT:-(not given)}."
+          # If the check breaks or hangs, the training runs: it shows the problem itself.
+          timeout 3m uv run --locked python -m lakegeneva.training.week_check || echo "needed=true" >> "$GITHUB_OUTPUT"
+
   train:
+    # After the check. It stops ONLY when the check said "needed=false" (this week's
+    # model is already promoted). It runs when the check was skipped (a run by hand),
+    # said "needed=true", failed, or gave no answer at all: a missing or strange
+    # output must never skip a retrain silently (review of 21.12.2026). !cancelled():
+    # without it, a skipped check would skip this job too (GitHub adds success() to a
+    # condition without a status function).
+    needs: week
+    if: ${{ !cancelled() && needs.week.outputs.needed != 'false' }}
     runs-on: ubuntu-latest  # a fresh Linux machine from GitHub, deleted after the run
     timeout-minutes: 30     # training takes about 2 minutes; stop a hanging run
     steps:
