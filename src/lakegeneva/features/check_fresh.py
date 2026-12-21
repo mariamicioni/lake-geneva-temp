@@ -49,8 +49,11 @@ from lakegeneva.common import feature_store, features  # the features and the is
 
 # How many days the issue day D may be before the service evening S and still pass.
 MAX_DELAY_DAYS = 1
-# The scheduled start of the daily job: 19:00 UTC (feature-pipeline.yml, cron
-# "0 19 * * *"), which is 20:00 or 21:00 in Switzerland, after the 18:00 cutoff.
+# The start of the service evening: 19:00 UTC, which is 20:00 or 21:00 in Switzerland,
+# after the 18:00 cutoff. The evening tries start a little later (the scheduler in
+# Google Cloud from 19:17 UTC, GitHub's own schedule at 19:29 UTC; MS3 editorial point
+# A1: off the full hour), but the boundary stays at 19:00 on purpose: then the first
+# try already belongs to the new evening (review of 20.12.2026).
 SCHEDULE_HOUR_UTC = 19
 
 

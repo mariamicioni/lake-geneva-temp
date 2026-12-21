@@ -43,14 +43,23 @@ def test_the_service_evening_is_the_newest_scheduled_start_that_has_passed():
     assert check_fresh.service_day(utc("2026-11-23 16:44")) == dt.date(2026, 11, 22)
 
 
-def test_the_scheduled_start_is_the_one_of_the_daily_job():
+def test_the_evening_run_starts_just_after_the_start_of_the_evening():
     # If someone moves the cron of the daily job, the service evening must move with it.
+    # Since 21.12.2026 the evening run starts off the full hour (MS3 editorial point A1),
+    # in the same hour as the boundary and after it: then its first run already belongs
+    # to the new evening, not to yesterday's (review of 20.12.2026).
     workflow = WORKFLOW.read_text(encoding="utf-8")
     # An active line, not only the text in a comment (review of 30.11.2026).
-    active = rf'^\s*- cron: "0 {check_fresh.SCHEDULE_HOUR_UTC} \* \* \*"\s*$'
+    active = rf'^\s*- cron: "29 {check_fresh.SCHEDULE_HOUR_UTC} \* \* \*"\s*$'
     assert re.search(active, workflow, re.MULTILINE)
     # And under on: schedule: when read as YAML, the way GitHub reads it (review of 01.12.2026).
-    assert f"0 {check_fresh.SCHEDULE_HOUR_UTC} * * *" in crons(WORKFLOW)
+    evening = [cron.split() for cron in crons(WORKFLOW) if cron.split()[1] == str(check_fresh.SCHEDULE_HOUR_UTC)]
+    assert len(evening) == 1
+    minute, hour = int(evening[0][0]), int(evening[0][1])
+    assert 0 < minute < 60 and hour == check_fresh.SCHEDULE_HOUR_UTC
+    # A run at that minute belongs to the evening of its own date.
+    start = dt.datetime(2026, 12, 21, hour, minute, tzinfo=dt.UTC)
+    assert check_fresh.service_day(start) == dt.date(2026, 12, 21)
 
 
 def test_on_time_when_the_issue_day_is_the_service_evening():

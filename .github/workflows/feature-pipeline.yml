@@ -11,33 +11,39 @@
 #   7. forecasts tomorrow with the champion and publishes the forecast once, as a file
 #      in the bucket (job "forecast", src/lakegeneva/inference/predict.py; MS3
 #      editorial point E1).
-# It runs every evening, and a catch-up run later in the night does steps 1-6 again
-# only if the evening was not on time (MS2 review point E4). Every scheduled run first
-# checks that in the job "ready", on the newest commit of the branch. Step 7 runs in
-# every run: it publishes nothing if tonight's forecast is already there.
+# Who starts it (MS3 editorial point A1): a scheduler in Google Cloud, every 30 minutes
+# from 20:17 to 23:47 Swiss time, and a catch-up run in the morning (through "Run
+# workflow" with source "cloud-scheduler"). GitHub's own schedule below stays as a
+# fallback; GitHub often starts it hours late. Every such run first checks in the job
+# "ready" whether the evening is already on time; a try of the scheduler also asks,
+# before it rebuilds anything, whether BAFU has the evening's readings yet
+# (features/bafu_check.py; it may wait, because the next try comes 30 minutes later). Step 7
+# runs in every run: it publishes nothing if tonight's forecast is already there.
 name: Feature pipeline
 
 on:
   schedule:
     # Cron format: minute hour day-of-month month day-of-week, always in UTC.
-    # 19:00 UTC = 20:00 Swiss winter time, 21:00 summer time: after the 18:00
-    # cutoff plus the ~1.5 hours BAFU needs to publish its values (measured on
-    # 27.10.2026). GitHub often starts scheduled runs hours late; that does no
-    # harm, because every run rebuilds the table from time-stamped data and the
-    # 18:00 cutoff is in the code.
-    - cron: "0 19 * * *"
-    # The catch-up run (MS2 review point E4), later in the night: 03:00 UTC = 04:00
-    # Swiss winter time, 05:00 summer time. On 6 of 16 evenings (11.-26.11.2026) the
+    # The fallback evening run: 19:29 UTC = 20:29 Swiss winter time, 21:29 summer
+    # time. Off the full hour (MS3 editorial point A1: at :00 GitHub is busiest and
+    # starts runs latest; it started the 19:00 run at 23:10-01:46 Swiss time on
+    # 16.-20.12.2026). A late start does no harm, because every run rebuilds the table
+    # from time-stamped data and the 18:00 cutoff is in the code. BAFU itself is often
+    # late too: on 17.12.2026 it had 86 of the 108 readings before 18:00 at 23:40.
+    - cron: "29 19 * * *"
+    # The fallback catch-up run (MS2 review point E4), later in the night: 03:29 UTC =
+    # 04:29 Swiss winter time, 05:29 summer time. On 6 of 16 evenings (11.-26.11.2026) the
     # evening run came before BAFU had the readings of the day, so the row of the
     # evening S was not ready (D = S-1, "delayed"). In both scheduled runs, the job
     # "ready" below first asks whether the stored table is already on time for S; only
     # if not, the pipeline runs. So whichever run comes second (GitHub starts them hours
     # late, in any order) does nothing if the first one was on time.
-    - cron: "0 3 * * *"
+    - cron: "29 3 * * *"
   workflow_dispatch:        # allows a manual run from the Actions tab
     inputs:
       catch_up:
-        # A manual catch-up run: the same check first, like the 03:00 UTC run.
+        # A catch-up run by hand (or the scheduler's morning run): the same check first,
+        # like the 03:29 UTC run, and the last chance for the evening.
         description: "Run as the catch-up run (the pipeline runs only if the last evening is not on time yet)"
         type: boolean
         default: false
@@ -69,19 +75,22 @@ permissions:
   contents: write
 
 jobs:
-  # In every scheduled run (19:00 and 03:00 UTC) and in a manual catch-up run: is the
-  # stored table already on time for the last evening S? It gets only the table (dvc
-  # pull of data/features.dvc, a few seconds) and asks check_fresh --require-on-time.
-  # The answer ("needed") and the commit it looked at ("sha") go to the job "features".
-  # A manual run without catch_up skips this job and always runs the pipeline.
+  # In every scheduled run, every run of the scheduler in Google Cloud and every manual
+  # catch-up run: is the stored table already on time for the last evening S? It gets
+  # only the table (dvc pull of data/features.dvc, a few seconds) and asks
+  # check_fresh --require-on-time. If not, a try of the scheduler asks BAFU itself before
+  # it rebuilds (features/bafu_check.py). The answer ("needed"), the commit it looked at
+  # ("sha"), the evening ("service") and BAFU's count ("bafu_readings") go to the jobs
+  # below. A manual run without catch_up skips this job and always runs the pipeline.
   ready:
-    if: github.event_name == 'schedule' || inputs.catch_up
+    if: github.event_name == 'schedule' || inputs.catch_up || inputs.source == 'cloud-scheduler'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       needed: ${{ steps.check.outputs.needed }}
       sha: ${{ steps.tip.outputs.sha }}
       service: ${{ steps.check.outputs.service }}
+      bafu_readings: ${{ steps.check.outputs.bafu_readings }}
     steps:
       # The branch tip NOW, not the commit that started the run. A run that waited
       # behind another one (concurrency above) must see the data version that the other
@@ -119,6 +128,12 @@ jobs:
       # today), and yesterday's forecast would be missed (review of 19.12.2026).
       - name: Is the last evening already on time?
         id: check
+        env:
+          # The same rule as the job "forecast": the catch-up runs are the last chance.
+          LAST_CHANCE: ${{ github.event.schedule == '29 3 * * *' || inputs.catch_up == true }}
+          # Only the scheduler's runs come every 30 minutes, so only they may wait for
+          # BAFU. GitHub's own runs and runs by hand rebuild, as before the check.
+          NEXT_TRY: ${{ inputs.source == 'cloud-scheduler' }}
         run: |
           SERVICE=$(uv run --locked --no-dev python -c "import datetime as dt; from lakegeneva.features.check_fresh import service_day; print(service_day(dt.datetime.now(dt.UTC)))")
           echo "service=$SERVICE" >> "$GITHUB_OUTPUT"
@@ -126,8 +141,20 @@ jobs:
             echo "needed=false" >> "$GITHUB_OUTPUT"
             echo "The last evening is on time: this run has nothing to do."
           else
-            echo "needed=true" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Pipeline needed::the last evening is not on time yet, so the pipeline runs."
+            # Not on time yet. Rebuild now, or wait for BAFU (bafu_check.py decides and
+            # writes "needed" and "bafu_readings"). It counts like the pipeline, so it
+            # gets the earlier downloads itself (dvc pull data/raw.dvc), but only when
+            # the try may wait; if that pull fails, the try rebuilds.
+            ARGS="--service-day $SERVICE"
+            if [ "$LAST_CHANCE" = "true" ]; then ARGS="$ARGS --last-chance"; fi
+            if [ "$NEXT_TRY" = "true" ]; then ARGS="$ARGS --next-try-planned"; fi
+            # If the check itself breaks, the pipeline runs: the check must never be the
+            # reason a forecast is missing (review of 20.12.2026). The same if it takes
+            # longer than 4 minutes (normally about 30 s with the pull): with the bucket,
+            # BAFU and existenz.ch hanging, the retries could take more than 10 minutes,
+            # the whole time of this job, and then nothing would run. `timeout` stops it
+            # (with the programs it started) and the pipeline runs (it has 30 minutes).
+            timeout 4m uv run --locked --no-dev python -m lakegeneva.features.bafu_check $ARGS || echo "needed=true" >> "$GITHUB_OUTPUT"
           fi
 
   features:
@@ -373,8 +400,8 @@ jobs:
       # made from the row of S (not from an older row), with the champion loaded by
       # its version number, on a data version that DVC proves. On a delayed evening
       # (the row of S is not ready) it publishes nothing and stays green with a
-      # warning; in the catch-up run (03:00 UTC, or a manual catch-up run) that is an
-      # error, so a missing forecast always sends an email.
+      # warning; in a catch-up run (03:29 UTC, the scheduler's morning run, or by hand)
+      # that is an error, so a missing forecast always sends an email.
       - name: Forecast tomorrow and publish it once
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/gcp-key.json
@@ -388,8 +415,10 @@ jobs:
           RUN_SOURCE: ${{ github.event_name == 'schedule' && 'github-schedule' || inputs.source || 'manual' }}
           REQUESTED_AT: ${{ inputs.requested_at }}
           FORECAST_SCHEDULE: ${{ github.event.schedule }}
-          LAST_CHANCE: ${{ github.event.schedule == '0 3 * * *' || inputs.catch_up == true }}
+          LAST_CHANCE: ${{ github.event.schedule == '29 3 * * *' || inputs.catch_up == true }}
           SERVICE_DAY: ${{ needs.ready.outputs.service }}
+          # BAFU's own count when the job "ready" asked (empty if it did not), for the attempt file.
+          BAFU_READINGS: ${{ needs.ready.outputs.bafu_readings }}
         run: |
           ARGS=""
           if [ -n "$SERVICE_DAY" ]; then ARGS="$ARGS --service-day $SERVICE_DAY"; fi

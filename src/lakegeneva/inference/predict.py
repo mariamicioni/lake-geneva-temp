@@ -337,7 +337,7 @@ def publish(
     ForecastError when the forecast must not be published (the job turns red).
     time: the clock at the start of the run (it names the service evening if `service`
     is not given). service: the evening the workflow decided in its first job.
-    last_chance: True in the catch-up run (03:00 UTC): a still delayed evening is then
+    last_chance: True in the morning catch-up run: a still delayed evening is then
     an error, so a missing forecast is never quiet. clock: read again just before the
     upload, for made_at_utc (default: now()).
     """

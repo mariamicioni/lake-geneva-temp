@@ -179,6 +179,42 @@ def write_csv(readings: dict[int, dict[str, float]], path: Path) -> None:
             writer.writerow([time_utc, readings[ts].get("temperature"), readings[ts].get("flow")])
 
 
+def save(readings: dict[int, dict[str, float]], path: Path) -> Path:
+    """Write the readings to a NEW file (a second run gets _run02 ...) and return its path."""
+    if not readings:
+        # SystemExit stops the script with an error, so the GitHub job turns red.
+        raise SystemExit("The API returned no readings.")
+    # A second run with the same file name gets its own file (see common/raw_files.py).
+    path = raw_files.new_path(path)
+    write_csv(readings, path)
+    print(f"Saved {len(readings)} readings to {path}", flush=True)
+    return path
+
+
+def download_daily(days: int = 7, out: Path | str = "data/raw") -> Path:
+    """The daily download: the last `days` days until now, BAFU first, existenz.ch if BAFU fails. Returns the new file."""
+    # Its own function (not only inside main) so that the BAFU check of an evening try
+    # (features/bafu_check.py, MS3 editorial point A1) runs exactly the same download.
+    today = dt.datetime.now(dt.UTC).date()
+    # BAFU first (the same source as the training history, so no training-serving
+    # skew). Both APIs treat the end as 00:00 of that day, so ask until tomorrow to
+    # include today.
+    start, end = today - dt.timedelta(days=days), today + dt.timedelta(days=1)
+    try:
+        readings = fetch_bafu(start, end)
+        # An empty answer is not an error for the API, but it is useless for us:
+        # raising here sends it to the same fallback as a failed request.
+        if not readings:
+            raise ValueError("no readings in the answer")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        # BAFU failed 3 times or sent nothing: take the same readings from existenz.ch.
+        # The message shows up in the GitHub log, so we know which source was used.
+        print(f"BAFU Data Platform failed ({error}), using existenz.ch instead", flush=True)
+        readings = fetch(start, end)
+    # One file per run, named after the download day, e.g. water_2606_fetched_2026-10-20.csv
+    return save(readings, Path(out) / f"water_{STATION}_fetched_{today}.csv")
+
+
 def main() -> None:
     # Command-line options; __doc__ (the text at the top) becomes the --help text.
     # RawDescriptionHelpFormatter keeps the line breaks of the examples in --help.
@@ -193,43 +229,19 @@ def main() -> None:
         # parser.error() prints the message and stops, like a wrong option does.
         parser.error("--end only works together with --start")
 
-    today = dt.datetime.now(dt.UTC).date()
-    if args.start:
-        # Backfill: only the BAFU Data Platform has the history.
-        end = args.end or today
-        # Our days are Swiss days, but the API works in UTC. A Swiss day starts at
-        # 22:00 or 23:00 UTC of the day before, so we start one UTC day earlier and
-        # stop at the end of the UTC day `end`: every Swiss hour is included. The
-        # extra hours do no harm, the features keep only what they need.
-        readings = fetch_bafu_history(args.start - dt.timedelta(days=1), end + dt.timedelta(days=1))
-        # One file for the whole range, e.g. water_2606_10min_2016-01-01_to_2026-10-27.csv
-        path = Path(args.out) / f"water_{STATION}_10min_{args.start}_to_{end}.csv"
-    else:
-        # Daily run, BAFU first (the same source as the training history, so no
-        # training-serving skew). Both APIs treat the end as 00:00 of that day, so
-        # ask until tomorrow to include today.
-        start, end = today - dt.timedelta(days=args.days), today + dt.timedelta(days=1)
-        try:
-            readings = fetch_bafu(start, end)
-            # An empty answer is not an error for the API, but it is useless for us:
-            # raising here sends it to the same fallback as a failed request.
-            if not readings:
-                raise ValueError("no readings in the answer")
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            # BAFU failed 3 times or sent nothing: take the same readings from existenz.ch.
-            # The message shows up in the GitHub log, so we know which source was used.
-            print(f"BAFU Data Platform failed ({error}), using existenz.ch instead", flush=True)
-            readings = fetch(start, end)
-        # One file per run, named after the download day, e.g. water_2606_fetched_2026-10-20.csv
-        path = Path(args.out) / f"water_{STATION}_fetched_{today}.csv"
-    if not readings:
-        # SystemExit stops the script with an error, so the GitHub job turns red.
-        raise SystemExit("The API returned no readings.")
-
-    # A second run with the same file name gets its own file (see common/raw_files.py).
-    path = raw_files.new_path(path)
-    write_csv(readings, path)
-    print(f"Saved {len(readings)} readings to {path}", flush=True)
+    if not args.start:
+        # Daily run (the normal case of the daily job).
+        download_daily(args.days, args.out)
+        return
+    # Backfill: only the BAFU Data Platform has the history.
+    end = args.end or dt.datetime.now(dt.UTC).date()
+    # Our days are Swiss days, but the API works in UTC. A Swiss day starts at
+    # 22:00 or 23:00 UTC of the day before, so we start one UTC day earlier and
+    # stop at the end of the UTC day `end`: every Swiss hour is included. The
+    # extra hours do no harm, the features keep only what they need.
+    readings = fetch_bafu_history(args.start - dt.timedelta(days=1), end + dt.timedelta(days=1))
+    # One file for the whole range, e.g. water_2606_10min_2016-01-01_to_2026-10-27.csv
+    save(readings, Path(args.out) / f"water_{STATION}_10min_{args.start}_to_{end}.csv")
 
 
 # Runs main() only when the file is started as a script, not when it is imported

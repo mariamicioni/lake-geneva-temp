@@ -18,7 +18,7 @@ name: Retrain
 on:
   schedule:
     # Cron format: minute hour day-of-month month day-of-week, always in UTC.
-    # Every Monday at 06:00 UTC, after the feature pipeline of Sunday evening has stored
+    # Every Monday at 06:37 UTC, after the feature pipeline of Sunday evening has stored
     # Sunday's data. Sunday is not over at that run, so the newest row with a label is
     # Friday's: the model is 3 days (Monday) to 9 days (Sunday) behind the day it
     # forecasts, one day more than the weekly replay in experiments.py assumes. Replayed
@@ -30,7 +30,9 @@ on:
     # against 1.699 on the 63 big-change days; data-2026-11-29, checked on 30.11.2026).
     # The first reason was the same comparison on the test days (0.437 both, 14.11.2026),
     # which is only a look back, not a decision rule (review of 30.11.2026).
-    - cron: "0 6 * * 1"
+    # 06:37, not 06:00: GitHub delays the runs planned at the full hour the most (MS3
+    # editorial point A1). And after the morning catch-up runs of the feature pipeline.
+    - cron: "37 6 * * 1"
   workflow_dispatch:        # allows a manual run from the Actions tab
 
 # Never two trainings at the same time: both would register a version and move the alias.

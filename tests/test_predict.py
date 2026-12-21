@@ -158,8 +158,8 @@ def test_the_time_in_the_file_is_taken_after_the_champion_is_loaded(local_mlflow
 
 
 def test_a_forecast_after_midnight_is_still_for_the_same_evening(local_mlflow, tmp_path):
-    # The catch-up run at 03:00 UTC on 21.12 belongs to the evening of 20.12 (the newest
-    # scheduled start, 19:00 UTC on 20.12): it forecasts 21.12, a day that is not over yet.
+    # The catch-up run at 03:29 UTC on 21.12 belongs to the evening of 20.12 (the newest
+    # start of an evening, 19:00 UTC on 20.12): it forecasts 21.12, a day that is not over yet.
     table = lake("2024-12-20")
     register(table, "policy")
     store = predict.LocalStore(tmp_path)

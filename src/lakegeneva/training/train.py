@@ -257,7 +257,7 @@ def train_final(rows: pd.DataFrame, columns: list[str], alpha: float) -> Pipelin
     # The feature table only has a label once tomorrow is over, so every row here is
     # already known. Trained in the evening of day D, after the feature pipeline, the
     # newest row with a label would be D-2: the model of the walk-forward test for D.
-    # But the weekly job (retrain.yml) runs on Monday at 06:00 UTC with the table of
+    # But the weekly job (retrain.yml) runs on Monday at 06:37 UTC with the table of
     # Sunday evening, when Sunday is not over yet. So its newest row with a label is
     # FRIDAY's: the model learns up to D-3 for Monday's forecast and up to D-9 for
     # Sunday's (found in a review on 15.11.2026; before, this comment said "exactly"

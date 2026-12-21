@@ -105,11 +105,11 @@ def test_the_forecast_job_reads_the_new_data_version_and_the_registry():
 
 
 def test_the_catch_up_run_is_the_last_chance():
-    # The catch-up run (03:00 UTC, or a manual catch-up run) passes --last-chance: a
+    # The catch-up run (03:29 UTC, or a manual catch-up run) passes --last-chance: a
     # still delayed evening turns the job red there, so a missing forecast sends an email.
     forecast = step("Forecast tomorrow")
-    assert "0 3 * * *" in crons(WORKFLOW)
-    assert forecast["env"]["LAST_CHANCE"] == "${{ github.event.schedule == '0 3 * * *' || inputs.catch_up == true }}"
+    assert "29 3 * * *" in crons(WORKFLOW)
+    assert forecast["env"]["LAST_CHANCE"] == "${{ github.event.schedule == '29 3 * * *' || inputs.catch_up == true }}"
     script = forecast["run"]
     assert 'if [ "$LAST_CHANCE" = "true" ]; then ARGS="$ARGS --last-chance"; fi' in script
     assert "python -m lakegeneva.inference.predict $ARGS" in script
@@ -193,3 +193,81 @@ def test_the_source_of_a_run_is_named_from_the_real_expression(event, source, ex
     names = set(re.findall(r"[A-Za-z_]+", re.sub(r"'[^']*'", "", expression)))
     assert names <= {"and", "or", "event", "source"}, names
     assert eval(expression, {"__builtins__": {}}, {"event": event, "source": source}) == expected
+
+
+def ready_job() -> dict:
+    """The job "ready" as GitHub reads it."""
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ready"]
+
+
+def test_the_last_chance_is_the_same_in_both_jobs_and_follows_the_morning_schedule():
+    # Both jobs must agree which run is the catch-up run: "ready" rebuilds without asking
+    # BAFU, "forecast" turns a still delayed evening red (review of 20.12.2026: the cron
+    # line is written in the condition, so a moved schedule must move it too).
+    check = next(s for s in ready_job()["steps"] if s.get("id") == "check")
+    assert check["env"]["LAST_CHANCE"] == step("Forecast tomorrow")["env"]["LAST_CHANCE"]
+    morning = [cron for cron in crons(WORKFLOW) if cron.split()[1] == "3"]
+    assert morning == ["29 3 * * *"]
+    assert f"github.event.schedule == '{morning[0]}'" in check["env"]["LAST_CHANCE"]
+
+
+@pytest.mark.parametrize(
+    ("event", "catch_up", "source", "expected"),
+    [
+        ("schedule", False, "", True),  # GitHub's own schedule (the fallback)
+        ("workflow_dispatch", False, "cloud-scheduler", True),  # an evening try of the scheduler
+        ("workflow_dispatch", True, "cloud-scheduler", True),  # the scheduler's morning catch-up
+        ("workflow_dispatch", True, "manual", True),  # a catch-up run by hand
+        ("workflow_dispatch", False, "manual", False),  # "Run workflow" by hand: always the pipeline
+    ],
+)
+def test_every_planned_run_checks_first_whether_the_evening_is_done(event, catch_up, source, expected):
+    # The real condition of the job "ready", turned into Python word by word.
+    expression = ready_job()["if"]
+    for github, python in (
+        ("||", " or "),
+        ("github.event_name", "event"),
+        ("inputs.catch_up", "catch_up"),
+        ("inputs.source", "source"),
+    ):
+        expression = expression.replace(github, python)
+    names = set(re.findall(r"[A-Za-z_]+", re.sub(r"'[^']*'", "", expression)))
+    assert names <= {"or", "event", "catch_up", "source"}, names
+    scope = {"event": event, "catch_up": catch_up, "source": source}
+    assert bool(eval(expression, {"__builtins__": {}}, scope)) is expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [("cloud-scheduler", True), ("manual", False), ("", False)],  # "": GitHub's schedule has no inputs
+)
+def test_only_the_scheduler_has_a_next_try(source, expected):
+    # The real expression of NEXT_TRY, turned into Python word by word, for each kind of run.
+    check = next(s for s in ready_job()["steps"] if s.get("id") == "check")
+    expression = check["env"]["NEXT_TRY"].removeprefix("${{").removesuffix("}}").replace("inputs.source", "source")
+    names = set(re.findall(r"[A-Za-z_]+", re.sub(r"'[^']*'", "", expression)))
+    assert names == {"source"}, names
+    assert eval(expression, {"__builtins__": {}}, {"source": source}) is expected
+
+
+def test_an_evening_try_asks_bafu_before_it_rebuilds_and_hands_the_count_on():
+    ready = ready_job()
+    assert ready["outputs"]["bafu_readings"] == "${{ steps.check.outputs.bafu_readings }}"
+    script = next(s for s in ready["steps"] if s.get("id") == "check")["run"]
+    # Only when the stored table is not on time yet: the BAFU check comes in the else branch.
+    assert script.index('echo "needed=false"') < script.index("else") < script.index("bafu_check")
+    # It counts like the pipeline, with the earlier downloads, but it gets them itself
+    # (bafu_check.py, inside the time limit, and only if the try may wait): not here,
+    # where a failed pull would only leave fewer files to count (review of 21.12.2026).
+    commands = [line.strip() for line in script.split("else", 1)[1].splitlines() if not line.strip().startswith("#")]
+    assert not [line for line in commands if line.startswith("dvc ")]
+    assert 'if [ "$LAST_CHANCE" = "true" ]; then ARGS="$ARGS --last-chance"; fi' in script
+    # Only the scheduler's runs may wait: another try follows in 30 minutes. GitHub's own
+    # runs and runs by hand rebuild as before (review of 21.12.2026).
+    assert 'if [ "$NEXT_TRY" = "true" ]; then ARGS="$ARGS --next-try-planned"; fi' in script
+    # A broken check never stops the pipeline (review of 20.12.2026), and a hanging one
+    # stops well before the 10 minutes of the job.
+    check = 'timeout 4m uv run --locked --no-dev python -m lakegeneva.features.bafu_check $ARGS || echo "needed=true" >> "$GITHUB_OUTPUT"'
+    assert check in [line.strip() for line in script.splitlines()]  # a whole line, not inside a comment
+    assert ready["timeout-minutes"] >= 10
+    assert step("Forecast tomorrow")["env"]["BAFU_READINGS"] == "${{ needs.ready.outputs.bafu_readings }}"

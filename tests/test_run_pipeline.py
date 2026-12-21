@@ -156,10 +156,11 @@ def test_a_catch_up_run_later_in_the_night_runs_only_if_the_evening_is_not_on_ti
     workflow = WORKFLOW.read_text(encoding="utf-8")
     # Two schedules: the evening run and the catch-up run later in the night.
     # Active lines, not only the text in a comment (review of 30.11.2026).
-    for cron in (r"0 19 \* \* \*", r"0 3 \* \* \*"):
+    # Off the full hour since 21.12.2026 (MS3 editorial point A1).
+    for cron in (r"29 19 \* \* \*", r"29 3 \* \* \*"):
         assert re.search(rf'^\s*- cron: "{cron}"\s*$', workflow, re.MULTILINE), cron
     # And under on: schedule: when read as YAML, the way GitHub reads it (review of 01.12.2026).
-    assert crons(WORKFLOW) == ["0 19 * * *", "0 3 * * *"]
+    assert crons(WORKFLOW) == ["29 19 * * *", "29 3 * * *"]
     # The check runs in EVERY scheduled run and in a manual catch-up run: GitHub starts
     # both schedules hours late and in any order, so whichever comes second must see
     # that the first one was on time (review of 27.11.2026).

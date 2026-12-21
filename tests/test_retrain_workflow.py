@@ -14,10 +14,10 @@ def test_retraining_is_scheduled_weekly_and_can_be_started_by_hand():
     # The MS3 requirement: retraining starts on its own, not only by hand. An active line,
     # not only the text: with the schedule commented out ("# - cron: ...") the old
     # check of the text still passed (review of 30.11.2026).
-    assert re.search(r'^\s*- cron: "0 6 \* \* 1"\s*$', workflow, re.MULTILINE)  # every Monday, 06:00 UTC
+    assert re.search(r'^\s*- cron: "37 6 \* \* 1"\s*$', workflow, re.MULTILINE)  # every Monday, 06:37 UTC
     # And read as YAML, the way GitHub reads it: the time must be under on: schedule:
     # (a misspelled key passed the text check above; review of 01.12.2026).
-    assert crons(WORKFLOW) == ["0 6 * * 1"]
+    assert crons(WORKFLOW) == ["37 6 * * 1"]
     assert re.search(r"^\s*workflow_dispatch:", workflow, re.MULTILINE)
 
 
