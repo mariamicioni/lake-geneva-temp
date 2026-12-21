@@ -173,3 +173,13 @@ def test_a_model_without_a_signature_is_refused():
     # Without its columns the model could get the wrong ones: stop instead of guessing.
     with pytest.raises(ValueError, match="no signature"):
         forecasting.temperature_for_rows(Registered(0.0, None), fake_rows(3))
+
+
+def test_a_model_that_gives_one_change_for_several_days_is_an_error():
+    class OneAnswer:
+        def predict(self, x):
+            return np.array([-0.3])  # one number, whatever the number of days
+
+    # numpy would add it to both days without an error (second review of 21.12.2026).
+    with pytest.raises(ValueError, match="changes for"):
+        forecasting.temperature(OneAnswer(), np.zeros((2, 3)), water_last=[15.0, 20.0])

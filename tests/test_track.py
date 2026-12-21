@@ -10,6 +10,7 @@ import pytest
 
 from lakegeneva.common import feature_store, forecasting, winter_policy  # the read path; the shared step from the change to the temperature; the winter switch
 from lakegeneva.common.features import LABEL  # the column with tomorrow's mean (the truth)
+from lakegeneva.monitoring import unseen  # the weekly score of the previous champion (B2)
 from lakegeneva.training import gate, track, train
 from tests.test_train import fake_rows
 
@@ -384,6 +385,11 @@ def test_a_champion_that_cannot_be_loaded_is_an_error_not_a_pass(local_mlflow, t
     assert "ConnectionError" in decision["error"]
     tags = local_mlflow.get_model_version(track.MODEL_NAME, "2").tags
     assert tags["gate"] == "error"
+    # Read twice (at the start and once more before the score), failed both times.
+    assert "could not be read (twice)" in decision["error"]
+    # The weekly score could not read it either: "failed", and the run ends red.
+    assert decision["monitoring"]["status"] == "failed"
+    assert "could not be read" in decision["monitoring"]["error"]
     assert local_mlflow.get_model_version_by_alias(track.MODEL_NAME, track.CHAMPION).version in (1, "1")
 
 
@@ -552,3 +558,140 @@ def test_a_rollback_whose_time_cannot_be_saved_turns_red_with_the_advice(local_m
     with pytest.raises(RuntimeError, match="Promote v1 again"):
         track.promote_by_hand("1")
     assert local_mlflow.get_model_version_by_alias(track.MODEL_NAME, track.CHAMPION).version in (1, "1")
+
+
+# --- The weekly score of the previous champion (monitoring/unseen.py, MS3 editorial B2) ---
+
+
+def served_run(local_mlflow: mlflow.MlflowClient, newest: bool = True) -> mlflow.entities.Run:
+    """The newest (or oldest) logged run of the served winter policy."""
+    runs = mlflow.search_runs(experiment_names=[track.EXPERIMENT], filter_string=f"tags.mlflow.runName = '{track.SERVED}'")
+    run_id = runs.sort_values("start_time", ascending=not newest)["run_id"].iloc[0]
+    return local_mlflow.get_run(run_id)
+
+
+def test_the_first_version_has_no_previous_champion_and_stays_green(local_mlflow, trained):
+    results, rows, data, table = trained
+
+    first = track.track(results, rows, data, table)
+
+    assert first["promoted"]
+    assert first["monitoring"] == {"status": unseen.NO_CHAMPION, "error": None}
+    run = served_run(local_mlflow)
+    assert run.data.tags["monitoring"] == unseen.NO_CHAMPION
+    assert run.data.params["prev_champion_version"] == "none"
+    assert train.outcome(first) is None  # green
+
+
+def test_the_previous_champion_is_scored_on_its_new_days_on_the_weekly_run(local_mlflow, monkeypatch, tmp_path):
+    long = fake_lake(100, start="2024-12-01")
+    short = long.iloc[:-7].copy()
+    # Week 1: version 1 learns up to the newest labelled row of the shorter table.
+    track.track(*train_on(short, monkeypatch, tmp_path))
+    learned = local_mlflow.get_run(local_mlflow.get_model_version(track.MODEL_NAME, "1").run_id).data.params["last_row"]
+
+    # Week 2: seven more days, and their labels did not exist when version 1 learned.
+    second = track.track(*train_on(long, monkeypatch, tmp_path))
+
+    assert second["monitoring"] == {"status": unseen.OK, "error": None}
+    run = served_run(local_mlflow)
+    assert run.data.params["prev_champion_version"] == "1"
+    assert run.data.params["prev_champion_last_row"] == learned
+    assert run.data.metrics["prev_champion_unseen_days"] == 7
+    assert pd.Timestamp(run.data.params["prev_champion_unseen_first"]) == pd.Timestamp(learned) + pd.Timedelta(days=1)
+    for key in ("unseen_mae", "unseen_mae_persistence", "unseen_mae_target_baseline", "unseen_ratio_vs_persistence"):
+        assert np.isfinite(run.data.metrics[f"prev_champion_{key}"])
+    # The days behind the numbers, with the run.
+    per_day = pd.read_csv(mlflow.artifacts.download_artifacts(run_id=run.info.run_id, artifact_path="prev_champion_unseen_days.csv"))
+    assert len(per_day) == 7
+    # The two parts (full, water_only) are not the weekly run: no score on them.
+    parts = mlflow.search_runs(experiment_names=[track.EXPERIMENT], filter_string="tags.mlflow.runName = 'full'")
+    assert "params.prev_champion_version" not in parts.columns or parts["params.prev_champion_version"].isna().all()
+
+
+def test_the_champion_is_read_once_for_the_score_and_the_gate(local_mlflow, trained, monkeypatch):
+    results, rows, data, table = trained
+    track.track(results, rows, data, table)  # version 1 becomes the champion
+    reads = []
+    real = track.champion_info
+    monkeypatch.setattr(track, "champion_info", lambda number=None: reads.append(number) or real(number))
+
+    second = track.track(results, rows, data, table)
+
+    # One read: the weekly score and the gate judged the same version (reviews of 21.12.2026).
+    assert reads == [None]
+    assert second["checks"]["g2_validation_vs_champion"].startswith("passed")
+    assert served_run(local_mlflow).data.params["prev_champion_version"] == "1"
+
+
+def test_a_monitoring_score_that_fails_still_promotes_and_ends_red(local_mlflow, trained, monkeypatch):
+    results, rows, data, table = trained
+    track.track(results, rows, data, table)
+
+    def broken(model, part):
+        raise RuntimeError("the score broke")
+
+    monkeypatch.setattr(unseen, "score", broken)
+    second = track.track(results, rows, data, table)
+
+    # The training, the registration and the gate went on: version 2 is the champion.
+    assert second["promoted"]
+    assert local_mlflow.get_model_version_by_alias(track.MODEL_NAME, track.CHAMPION).version in (2, "2")
+    assert second["monitoring"]["status"] == unseen.FAILED
+    assert served_run(local_mlflow).data.tags["monitoring"].startswith("failed: RuntimeError")
+    # Red only at the very end.
+    assert "weekly monitoring of the previous champion failed" in train.outcome(second)
+
+
+@pytest.mark.parametrize("method", ["log_param", "log_metric", "log_text"])
+def test_a_monitoring_write_that_fails_still_promotes_and_ends_red(local_mlflow, monkeypatch, tmp_path, method):
+    # Seven new days, so every write happens, also the file with the days (log_text):
+    # with the same table twice there would be no new day and no file to write.
+    long = fake_lake(100, start="2024-12-01")
+    track.track(*train_on(long.iloc[:-7].copy(), monkeypatch, tmp_path))
+    real = getattr(mlflow.MlflowClient, method)
+
+    def no_monitoring_writes(self, run_id, key, *args, **kwargs):
+        # log_param/log_metric get the key first; log_text gets the text, then the file name.
+        name = args[0] if method == "log_text" else key
+        if str(name).startswith("prev_champion"):
+            raise ConnectionError("DagsHub does not answer")
+        return real(self, run_id, key, *args, **kwargs)
+
+    monkeypatch.setattr(mlflow.MlflowClient, method, no_monitoring_writes)
+    second = track.track(*train_on(long, monkeypatch, tmp_path))
+
+    assert second["promoted"]
+    assert local_mlflow.get_model_version_by_alias(track.MODEL_NAME, track.CHAMPION).version in (2, "2")
+    assert second["monitoring"]["status"] == unseen.OK  # the score worked, only the writing failed
+    assert "writing it to MLflow: ConnectionError" in second["monitoring"]["error"]
+    assert "weekly monitoring of the previous champion failed" in train.outcome(second)
+    # MLflow never says "ok" for a score that is only half written (second review of 21.12.2026).
+    assert served_run(local_mlflow).data.tags["monitoring"].startswith("failed: writing it to MLflow: ConnectionError")
+
+
+def test_a_champion_read_that_fails_once_is_read_again_before_the_score(local_mlflow, trained, monkeypatch):
+    results, rows, data, table = trained
+    track.track(results, rows, data, table)  # version 1 becomes the champion
+    reads = []
+    real = track.champion_info
+
+    def fails_once(number=None):
+        reads.append(number)
+        if len(reads) == 1:
+            raise ConnectionError("DagsHub does not answer")
+        return real(number)
+
+    monkeypatch.setattr(track, "champion_info", fails_once)
+    second = track.track(results, rows, data, table)
+
+    # A short DagsHub failure at the start does not lose the week's score: the second
+    # read is scored, and the gate judges the same version (no third read).
+    assert reads == [None, None]
+    assert second["monitoring"] == {"status": unseen.OK, "error": None}
+    run = served_run(local_mlflow)
+    assert run.data.tags["monitoring"] == unseen.OK
+    assert run.data.params["prev_champion_version"] == "1"
+    assert second["checks"]["g2_validation_vs_champion"].startswith("passed")
+    assert second["promoted"]
+    assert train.outcome(second) is None  # green

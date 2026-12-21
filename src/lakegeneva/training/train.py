@@ -399,14 +399,32 @@ def main() -> None:
         # days of the live forecast, for the shadow and plausibility checks) and the row
         # of its issue day (for the freshness check G5).
         decision = track.track(results, model_rows(table), data, table)
-        # A version that did not pass the gate turns the run red (exit code 1), so GitHub
-        # sends an email and a person looks at it. The version stays registered with its
-        # tags, and the champion stays the same. A model on an unproven data version is
-        # not registered at all, and the run is red too (track.py).
-        if decision.get("version") is None:
-            raise SystemExit(f"No model was registered: {decision.get('error')}.")
-        if not decision.get("promoted"):
-            raise SystemExit(f"The gate did not promote version {decision.get('version')}: see its gate tags in MLflow.")
+        problem = outcome(decision)
+        if problem:
+            raise SystemExit(problem)
+
+
+def outcome(decision: dict) -> str | None:
+    """Why the run must end red (exit code 1), or None if it ends green."""
+    # Red means: GitHub sends an email and a person looks at it.
+    problems = []
+    # A version that did not pass the gate: it stays registered with its tags, and the
+    # champion stays the same. A model on an unproven data version is not registered at
+    # all (track.py).
+    if decision.get("version") is None:
+        problems.append(f"No model was registered: {decision.get('error')}.")
+    elif not decision.get("promoted"):
+        problems.append(f"The gate did not promote version {decision.get('version')}: see its gate tags in MLflow.")
+    # The weekly score of the previous champion (MS3 editorial point B2) failed. This is
+    # checked only here, at the very end: by now the version is registered and the gate
+    # has decided (and promoted, if it passed). So the monitoring never blocks the
+    # training, and its failure is still seen (reviews of 21.12.2026).
+    monitoring_error = decision.get("monitoring", {}).get("error")
+    if monitoring_error:
+        problems.append(
+            f"Training and gate done, but the weekly monitoring of the previous champion failed: {monitoring_error}."
+        )
+    return " ".join(problems) or None
 
 
 # Runs main() only when the file is started as a script, not when it is imported

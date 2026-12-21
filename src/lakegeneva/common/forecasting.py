@@ -120,7 +120,14 @@ def temperature(
     # np.asarray(..., dtype=float) makes a plain array of numbers out of whatever came
     # in (an array, a column of a table or a list), so the sum is one number per row.
     # The answer of a model loaded from MLflow is made a plain array too.
-    return np.asarray(water_last, dtype=float) + np.asarray(model.predict(x), dtype=float)
+    last = np.asarray(water_last, dtype=float)
+    change = np.asarray(model.predict(x), dtype=float)
+    # Exactly one change per day (second review of 21.12.2026): numpy would otherwise
+    # "broadcast" a single answer to every day without an error, and a wrong model
+    # would look like a working one with the same change on all days.
+    if change.shape != last.shape:
+        raise ValueError(f"the model gave {change.shape} changes for {last.shape} last readings")
+    return last + change
 
 
 def temperature_for_rows(model: TablePredictor | RegisteredPredictor, rows: pd.DataFrame) -> pd.Series:

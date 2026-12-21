@@ -6,7 +6,9 @@ full model, and the water-only model from December to February; MS3 editorial po
 A2) is registered as a new version of "lake-geneva-temp", and the alias "champion"
 moves to it only if it passes the promotion gate (gate.py). The full and the
 water-only model are logged too, for comparison. Versions 1 to 8 were the full model
-alone.
+alone. Each weekly run also scores the champion of the week before on the days it never
+saw, and logs the result next to the new version (monitoring/unseen.py, MS3 editorial
+point B2).
 
     python src/lakegeneva/training/track.py --promote <version>   # promote by hand
 """
@@ -28,6 +30,7 @@ alone.
 # functions and not at the top of this file.
 
 import argparse  # reads the command-line option --promote
+import contextlib  # contextlib.suppress: a last try that may fail without an error
 import datetime as dt  # the time of a promotion (tag promoted_at_utc)
 import tempfile  # a folder for the two parts of the winter policy before they go into MLflow
 import time  # a short pause before the stamp of a promotion is written again
@@ -37,6 +40,7 @@ import pandas as pd  # the evaluation tables
 
 from lakegeneva.common import baselines, forecasting, winter_policy  # the frozen trend factor; model inputs and output; the policy
 from lakegeneva.common.feature_store import git, is_proven  # runs git; is the data version proven?
+from lakegeneva.monitoring import unseen  # the weekly score of the champion on its new days (B2)
 from lakegeneva.training import gate, train  # the six checks that decide about the alias; the name of the served policy
 
 # The MLflow experiment (a folder of runs) and the registered model.
@@ -266,12 +270,14 @@ def champion_version() -> str | None:
     return aliases.get(CHAMPION)
 
 
-def champion_info() -> dict | None:
-    """The current champion: its model, and the parameters and metrics of its run. None if there is none."""
+def champion_info(number: str | None = None) -> dict | None:
+    """The current champion (or version `number`): its model, and the parameters and metrics of its run. None if there is none."""
     import mlflow
     import mlflow.pyfunc  # loads any version: a scikit-learn pipeline (v1-v8) or the winter policy
 
-    number = champion_version()
+    # number: a version to read instead of the champion (python -m lakegeneva.monitoring.unseen --version 9).
+    if number is None:
+        number = champion_version()
     if number is None:
         return None
     client = mlflow.MlflowClient()
@@ -375,6 +381,18 @@ def track(results: dict, rows: pd.DataFrame, data: dict, table: pd.DataFrame) ->
     # data: the version of the table that train.py really read (feature_store.py), with
     # the hash in data/features.dvc and the data tag (review point E1).
     versions = {"git_commit": git_commit(), **data}
+    # The champion BEFORE this run, read once (MS3 editorial point B2, reviews of
+    # 21.12.2026). Its weekly score on the days it never saw and the gate below use
+    # exactly this version: read twice, the alias could move in between, and the two
+    # would judge different versions. If it cannot be read here, it is read once more
+    # before the score is written (see below); the gate uses that same result.
+    previous, previous_problem = None, None
+    try:
+        previous = champion_info()
+    except Exception as problem:
+        previous_problem = f"{type(problem).__name__}: {problem}"
+    monitoring = unseen.monitor(previous, previous_problem, table)
+    write_problem = None
     decision = {}
     for name, result in results.items():
         # The validation days of the gate, for every result (logged for comparison),
@@ -387,6 +405,23 @@ def track(results: dict, rows: pd.DataFrame, data: dict, table: pd.DataFrame) ->
         # registered alone; it lost to persistence in the winter (MS3 editorial A2).
         if name != SERVED:
             continue
+        # If the champion could not be read at the start, it is read ONCE more here, a few
+        # minutes later (after the runs above were logged), before the score is written
+        # and before the gate (second review of 21.12.2026). Without this, a short DagsHub
+        # failure at the start lost the weekly score, while the gate read the champion
+        # again and could promote a new version: the week check then skips the next
+        # automatic retrain, so that week's score would never be made. The score and the
+        # gate both use the result of this read, so they still judge the same version.
+        if previous_problem is not None:
+            try:
+                previous, previous_problem = champion_info(), None
+            except Exception as problem:
+                previous_problem = f"{type(problem).__name__}: {problem}"
+            monitoring = unseen.monitor(previous, previous_problem, table)
+        # The weekly score goes on this run, the one of the new version ("log the ratio
+        # with each weekly run", MS3 editorial summary). A failure to write it is kept
+        # and reported at the end; it never stops the registration or the gate.
+        write_problem = write_monitoring(monitoring)
         # Registered only on a proven data version: the DVC list confirms the table and
         # a commit or tag gives it back. Otherwise the model would point to no data
         # version (review point E1; registered with "unknown" in a review on 24.11.2026).
@@ -407,7 +442,13 @@ def track(results: dict, rows: pd.DataFrame, data: dict, table: pd.DataFrame) ->
             # The checks run on the model as it was loaded BACK from the registry: the
             # artifact that would become the champion (review of 17.11.2026).
             candidate = mlflow.pyfunc.load_model(f"models:/{MODEL_NAME}/{version}")
-            champion = champion_info()
+            # The champion that the weekly score used (read at the start, or once more
+            # above). If both reads failed, the gate cannot compare: it says "error"
+            # (fail-closed), never "passed", and nothing is promoted. Raised inside this
+            # try on purpose, so it is caught below like any other gate problem.
+            if previous_problem is not None:
+                raise RuntimeError(f"the champion could not be read (twice): {previous_problem}")
+            champion = previous
             checked_against = champion["version"] if champion else None
             # rows.index.max(): the newest row with a label, for the freshness check G5.
             checks = gate.run_checks(summary, candidate, champion, table, rows.index.max())
@@ -423,12 +464,70 @@ def track(results: dict, rows: pd.DataFrame, data: dict, table: pd.DataFrame) ->
             print(f"  {check}: {text}")
         if error:
             print(f"  gate error: {error}")
+    print(f"weekly score of the previous champion on its new days: {unseen.text(monitoring)}")
+    if unseen.worse_than_persistence(monitoring):
+        # Only a warning (GitHub shows it on the run page): a few days decide nothing.
+        print("::warning::the previous champion was worse than persistence on its new days (see the run's monitoring metrics)")
+    problems = [p for p in (monitoring["error"], f"writing it to MLflow: {write_problem}" if write_problem else None) if p]
+    decision["monitoring"] = {"status": monitoring["status"], "error": "; ".join(problems) or None}
     print(
         f"data: {versions['features_file']} (md5 {versions['features_md5'][:8]}), DVC version: "
         f"{versions['data_matches_dvc']}, tag: {versions['data_tag']}, commit: {versions['data_commit'][:7]}"
     )
     print(f"runs logged to {mlflow.get_tracking_uri()}")
     return decision
+
+
+def write_monitoring(monitoring: dict) -> str | None:
+    """Log the weekly score (unseen.monitor) on the run that was just logged. Returns the error text, or None. Never raises."""
+    import mlflow
+
+    run_id, client = None, None
+    try:
+        # The run of the served policy, which log_run has just ended.
+        run_id = mlflow.last_active_run().info.run_id
+        client = mlflow.MlflowClient()
+        status = monitoring["status"]
+        summary = monitoring["summary"]
+        # "prev_champion": the version that was the champion when this run started, NOT
+        # the model of this run. With its version and last_row, and the data commit of
+        # this run, the score can be made again later (unseen.py --version).
+        client.log_param(run_id, "prev_champion_version", monitoring["version"])
+        client.log_param(run_id, "prev_champion_last_row", monitoring["last_row"])
+        if status == unseen.OK:
+            client.log_param(run_id, "prev_champion_unseen_first", summary["first"])
+            client.log_param(run_id, "prev_champion_unseen_last", summary["last"])
+            client.log_metric(run_id, "prev_champion_unseen_days", summary["days"])
+            client.log_metric(run_id, "prev_champion_missing_feature_days", summary["missing_feature_days"])
+            client.log_metric(run_id, "prev_champion_no_label_days", summary["no_label_days"])
+            numbers = {
+                "prev_champion_unseen_mae": summary["mae_champion"],
+                "prev_champion_unseen_mae_persistence": summary["mae_persistence"],
+                "prev_champion_unseen_mae_target_baseline": summary["mae_target_baseline"],
+                "prev_champion_unseen_diff_vs_persistence": summary["diff_vs_persistence"],
+                "prev_champion_unseen_ratio_vs_persistence": summary["ratio_vs_persistence"],
+            }
+            # A number that does not exist (no day, or a ratio that is undefined) is left
+            # out, never logged as 0.
+            for key, value in numbers.items():
+                if value is not None:
+                    client.log_metric(run_id, key, value)
+            if monitoring["per_day"] is not None and len(monitoring["per_day"]):
+                client.log_text(run_id, monitoring["per_day"].to_csv(), "prev_champion_unseen_days.csv")
+        # The tag LAST (second review of 21.12.2026): "ok" in MLflow only after every
+        # number and the file above were really written. [:500]: an error text can be
+        # long, and a tag value has a size limit.
+        client.set_tag(run_id, "monitoring", status if status != unseen.FAILED else f"failed: {monitoring['error']}"[:500])
+    except Exception as problem:
+        error = f"{type(problem).__name__}: {problem}"
+        # The tag then says that the writing failed, so MLflow never shows "ok" for a
+        # score that is only half there. If even this fails (MLflow does not answer at
+        # all), the run has no tag, and the red job still says what happened.
+        if client is not None and run_id is not None:
+            with contextlib.suppress(Exception):
+                client.set_tag(run_id, "monitoring", f"failed: writing it to MLflow: {error}"[:500])
+        return error
+    return None
 
 
 def promote_by_hand(version: str) -> None:

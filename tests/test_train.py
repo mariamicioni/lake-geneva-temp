@@ -367,3 +367,26 @@ def test_the_policy_refuses_two_forecasts_on_different_days():
         train.policy_forecast(full, full.iloc[1:])
     with pytest.raises(ValueError, match="not on the same days"):
         train.policy_forecast(full, full.set_axis(days + pd.Timedelta(days=1)))
+
+
+@pytest.mark.parametrize(
+    ("decision", "red"),
+    [
+        ({"version": "2", "promoted": True, "monitoring": {"status": "ok", "error": None}}, []),
+        ({"version": "2", "promoted": True}, []),  # older decisions without monitoring
+        ({"version": "2", "promoted": False, "monitoring": {"error": None}}, ["did not promote version 2"]),
+        ({"version": None, "error": "data version not proven", "monitoring": {"error": None}}, ["No model was registered"]),
+        ({"version": "2", "promoted": True, "monitoring": {"error": "KeyError: x"}}, ["weekly monitoring", "KeyError: x"]),
+        (
+            {"version": "2", "promoted": False, "monitoring": {"error": "KeyError: x"}},
+            ["did not promote version 2", "weekly monitoring"],
+        ),
+    ],
+)
+def test_the_run_ends_red_for_the_gate_and_for_a_failed_monitoring_after_it(decision, red):
+    problem = train.outcome(decision)
+
+    if not red:
+        assert problem is None
+    else:
+        assert all(part in problem for part in red)
