@@ -1,0 +1,182 @@
+# Based on the Google Cloud documentation: "Schedule a workflow using Cloud Scheduler",
+# the Secret Manager connector (accessString), "Retry steps" and "Send logs to Cloud
+# Logging" (Workflows docs, read on 21.12.2026), and the GitHub REST API "Create a
+# workflow dispatch event" (API version 2026-03-10).
+#
+# The Google Workflow "gh-dispatch" (MS3 editorial point A1): it starts a GitHub
+# workflow on time. GitHub's own schedule started the evening run 3 to 6 hours late
+# (16.-20.12.2026); a call of GitHub's "Run workflow" API starts a run within seconds.
+# Cloud Scheduler (deploy/setup.sh) starts this Workflow with ONE argument, the name of
+# the job: {"job": "evening"}, {"job": "morning"} or {"job": "retrain"}. Everything
+# else (which GitHub workflow, which inputs, when to skip) is decided here, so a
+# scheduler job cannot start anything else, for example promote.yml, which the same
+# GitHub token could also start (review of 21.12.2026).
+#
+# Secrets: the GitHub token is read from Secret Manager, used only in the
+# Authorization header and never logged or returned. The Workflow is deployed with
+# call logging OFF and only the basic execution history (setup.sh): with call logging
+# on, the connector would print the secret, and the detailed history would record it
+# as a variable value (gcloud workflows deploy documentation).
+
+main:
+  params: [args]
+  steps:
+    # 1. The three jobs. not_before_utc_hour: the evening tries at 20:12 and 20:42 Swiss
+    #    time are 18:12 and 18:42 UTC in summer, before the start of the service evening
+    #    (19:00 UTC, check_fresh.SCHEDULE_HOUR_UTC): they would look at yesterday's
+    #    evening. So the evening job skips them (only in summer; in winter they are
+    #    19:12 and 19:42 UTC). -1: never skip.
+    - init:
+        assign:
+          - repo: "mariamicioni/lake-geneva-temp"
+          - secret_name: "github-dispatch-token"
+          - jobs:
+              evening:
+                workflow: "feature-pipeline.yml"
+                inputs: {}
+                not_before_utc_hour: 19
+              morning:
+                # The catch-up run: the last chance of the evening (a still delayed
+                # evening turns the forecast job red). Values are sent as text, as
+                # GitHub's API expects them.
+                workflow: "feature-pipeline.yml"
+                inputs:
+                  catch_up: "true"
+                not_before_utc_hour: -1
+              retrain:
+                # Only source and requested_at: retrain.yml has no input catch_up,
+                # and GitHub refuses undeclared inputs (HTTP 422).
+                workflow: "retrain.yml"
+                inputs: {}
+                not_before_utc_hour: -1
+          - job_name: ${default(map.get(args, "job"), "")}
+
+    # 2. Only the three names above.
+    - refuse_unknown_job:
+        switch:
+          - condition: ${not(job_name in jobs)}
+            raise: ${"unknown job " + job_name + " (only evening, morning or retrain)"}
+
+    # 3. The time of the request, by the Workflow's own clock (UTC), for the attempt
+    #    files (requested_at). time.format gives e.g. "2026-12-21T19:12:03.123456Z",
+    #    so the characters 11 and 12 are the UTC hour (text.substring: end excluded).
+    - note_the_time:
+        assign:
+          - job: ${jobs[job_name]}
+          - requested_at: ${time.format(sys.now())}
+          - utc_hour: ${int(text.substring(requested_at, 11, 13))}
+
+    # 4. The summer skip of the evening job (see 1).
+    - skip_before_the_evening:
+        switch:
+          - condition: ${utc_hour < job.not_before_utc_hour}
+            steps:
+              - log_skip:
+                  call: sys.log
+                  args:
+                    severity: INFO
+                    json:
+                      job: ${job_name}
+                      outcome: "skipped"
+                      reason: "before 19:00 UTC: the service evening has not started yet (summer time)"
+                      requested_at: ${requested_at}
+              - stop_after_skip:
+                  return:
+                    job: ${job_name}
+                    outcome: "skipped"
+
+    # 5. The token (the newest version of the secret; nothing of it is logged).
+    - read_token:
+        call: googleapis.secretmanager.v1.projects.secrets.versions.accessString
+        args:
+          secret_id: ${secret_name}
+          version: "latest"
+        result: token
+
+    # 6. The call of GitHub's "Run workflow" API, on the branch main. source and
+    #    requested_at are added HERE, so every run started by this Workflow says who
+    #    started it and when it was asked for.
+    #    Retries: only where the request surely did not start a run (HTTP 429, 503 or no
+    #    connection; Google's predicate for calls that are not idempotent). After a lost
+    #    answer to a successful call, a retry would start a second run (harmless: the
+    #    jobs "ready" and "week" see that the work is done, but it would blur the A1
+    #    statistics; review of 21.12.2026). 2 retries = 3 tries in all.
+    - dispatch:
+        try:
+          call: http.post
+          args:
+            url: ${"https://api.github.com/repos/" + repo + "/actions/workflows/" + job.workflow + "/dispatches"}
+            headers:
+              Authorization: ${"Bearer " + token}
+              Accept: "application/vnd.github+json"
+              X-GitHub-Api-Version: "2026-03-10"
+              User-Agent: "lake-geneva-temp-scheduler"
+            body:
+              ref: "main"
+              # Quoted: the expression contains ": ", which YAML would read as a new key.
+              inputs: '${map.merge(job.inputs, {"source": "cloud-scheduler", "requested_at": requested_at})}'
+            timeout: 30
+          result: answer
+        retry:
+          predicate: ${http.default_retry_predicate_non_idempotent}
+          max_retries: 2
+          backoff:
+            initial_delay: 10
+            max_delay: 60
+            multiplier: 2
+        except:
+          as: problem
+          steps:
+            # The error of GitHub (status and its text) is logged; the request with the
+            # token is not part of it. Then the execution fails, red in the console.
+            - log_error:
+                call: sys.log
+                args:
+                  severity: ERROR
+                  json:
+                    job: ${job_name}
+                    workflow: ${job.workflow}
+                    outcome: "error"
+                    requested_at: ${requested_at}
+                    http_status: ${default(map.get(problem, "code"), "none")}
+                    message: ${default(map.get(problem, "message"), "")}
+                    github_answer: ${default(map.get(problem, "body"), "")}
+            - fail:
+                raise: ${problem}
+
+    # 7. GitHub answers 200 with the new run's number and address (API version
+    #    2026-03-10). An empty answer (HTTP 204, older API versions) is accepted too:
+    #    then the run is found by its requested_at in the attempt file.
+    - read_the_run:
+        assign:
+          - run_id: "not returned"
+          - run_url: "not returned"
+    - read_the_run_from_the_answer:
+        switch:
+          - condition: ${get_type(answer.body) == "map"}
+            steps:
+              - take_the_run:
+                  assign:
+                    - run_id: ${default(map.get(answer.body, "workflow_run_id"), "not returned")}
+                    - run_url: ${default(map.get(answer.body, "html_url"), "not returned")}
+
+    # 8. One log line per started run, and the same as the result of the execution.
+    - log_dispatched:
+        call: sys.log
+        args:
+          severity: INFO
+          json:
+            job: ${job_name}
+            workflow: ${job.workflow}
+            outcome: "dispatched"
+            requested_at: ${requested_at}
+            http_status: ${answer.code}
+            run_id: ${run_id}
+            run_url: ${run_url}
+    - done:
+        return:
+          job: ${job_name}
+          outcome: "dispatched"
+          requested_at: ${requested_at}
+          run_id: ${run_id}
+          run_url: ${run_url}

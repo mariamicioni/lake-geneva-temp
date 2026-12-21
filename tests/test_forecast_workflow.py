@@ -109,7 +109,9 @@ def test_the_catch_up_run_is_the_last_chance():
     # still delayed evening turns the job red there, so a missing forecast sends an email.
     forecast = step("Forecast tomorrow")
     assert "29 3 * * *" in crons(WORKFLOW)
-    assert forecast["env"]["LAST_CHANCE"] == "${{ github.event.schedule == '29 3 * * *' || inputs.catch_up == true }}"
+    assert forecast["env"]["LAST_CHANCE"] == (
+        "${{ github.event.schedule == '29 3 * * *' || inputs.catch_up == true || inputs.catch_up == 'true' }}"
+    )
     script = forecast["run"]
     assert 'if [ "$LAST_CHANCE" = "true" ]; then ARGS="$ARGS --last-chance"; fi' in script
     assert "python -m lakegeneva.inference.predict $ARGS" in script
@@ -271,3 +273,29 @@ def test_an_evening_try_asks_bafu_before_it_rebuilds_and_hands_the_count_on():
     assert check in [line.strip() for line in script.splitlines()]  # a whole line, not inside a comment
     assert ready["timeout-minutes"] >= 10
     assert step("Forecast tomorrow")["env"]["BAFU_READINGS"] == "${{ needs.ready.outputs.bafu_readings }}"
+
+
+@pytest.mark.parametrize(
+    ("schedule", "catch_up", "expected"),
+    [
+        ("29 3 * * *", None, True),  # GitHub's own morning run
+        ("29 19 * * *", None, False),  # GitHub's own evening run
+        ("", True, True),  # a catch-up run by hand (a real true/false)
+        ("", "true", True),  # the scheduler's morning job (the text "true" through the API)
+        ("", False, False),  # a normal run by hand
+        ("", "", False),  # a scheduler evening try (no catch_up sent)
+    ],
+)
+def test_the_catch_up_is_the_last_chance_however_it_is_sent(schedule, catch_up, expected):
+    # The real LAST_CHANCE of both jobs, turned into Python word by word. GitHub compares
+    # true with 'true' as numbers (1 and NaN), so they are not equal: Python's True ==
+    # 'true' is False as well, so this evaluation follows GitHub here.
+    for env in (step("Forecast tomorrow")["env"], next(s for s in ready_job()["steps"] if s.get("id") == "check")["env"]):
+        expression = env["LAST_CHANCE"].removeprefix("${{").removesuffix("}}")
+        for github, python in (("||", " or "), ("github.event.schedule", "schedule"), ("inputs.catch_up", "catch_up"),
+                               ("true", "True")):
+            expression = expression.replace(github, python)
+        expression = expression.replace("'True'", "'true'")  # the text 'true' stays a text
+        names = set(re.findall(r"[A-Za-z_]+", re.sub(r"'[^']*'", "", expression)))
+        assert names <= {"or", "schedule", "catch_up", "True"}, names
+        assert bool(eval(expression, {"__builtins__": {}}, {"schedule": schedule, "catch_up": catch_up})) is expected

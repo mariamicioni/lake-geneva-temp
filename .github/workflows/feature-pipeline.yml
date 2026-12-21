@@ -130,7 +130,11 @@ jobs:
         id: check
         env:
           # The same rule as the job "forecast": the catch-up runs are the last chance.
-          LAST_CHANCE: ${{ github.event.schedule == '29 3 * * *' || inputs.catch_up == true }}
+          # catch_up as true/false (Run workflow by hand) or as the text "true" (the
+          # scheduler sends input values as text through GitHub's API; GitHub should
+          # turn it into true, but if not, 'true' == true would be false and the
+          # morning catch-up would quietly not be the last chance; review of 21.12.2026).
+          LAST_CHANCE: ${{ github.event.schedule == '29 3 * * *' || inputs.catch_up == true || inputs.catch_up == 'true' }}
           # Only the scheduler's runs come every 30 minutes, so only they may wait for
           # BAFU. GitHub's own runs and runs by hand rebuild, as before the check.
           NEXT_TRY: ${{ inputs.source == 'cloud-scheduler' }}
@@ -415,7 +419,7 @@ jobs:
           RUN_SOURCE: ${{ github.event_name == 'schedule' && 'github-schedule' || inputs.source || 'manual' }}
           REQUESTED_AT: ${{ inputs.requested_at }}
           FORECAST_SCHEDULE: ${{ github.event.schedule }}
-          LAST_CHANCE: ${{ github.event.schedule == '29 3 * * *' || inputs.catch_up == true }}
+          LAST_CHANCE: ${{ github.event.schedule == '29 3 * * *' || inputs.catch_up == true || inputs.catch_up == 'true' }}
           SERVICE_DAY: ${{ needs.ready.outputs.service }}
           # BAFU's own count when the job "ready" asked (empty if it did not), for the attempt file.
           BAFU_READINGS: ${{ needs.ready.outputs.bafu_readings }}
