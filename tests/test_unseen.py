@@ -49,6 +49,18 @@ def test_only_the_rows_after_the_last_training_row_with_a_label_are_scored():
     assert missing == [] and no_label == []
 
 
+@pytest.mark.parametrize("lost", [features.LABEL, "air_temp_fc_d1"])
+def test_a_day_twice_stops_the_score_also_if_the_copy_is_incomplete(lost):
+    # The copy lacks its label or a feature, so train.model_rows drops it, and a check of
+    # only the scored rows would not see that the table is broken (review of 21.12.2026).
+    table = lake()
+    copy = table.loc[["2026-12-23"]].copy()
+    copy[lost] = np.nan
+
+    with pytest.raises(ValueError, match="more than once"):
+        unseen.unseen_rows(pd.concat([table, copy]), "2026-12-20")
+
+
 def test_a_day_with_a_label_but_without_all_features_is_counted_not_scored():
     table = lake()
     table.loc["2026-12-23", "air_temp_fc_d1"] = np.nan

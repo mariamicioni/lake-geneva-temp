@@ -45,6 +45,11 @@ FAILED = "failed"
 
 def unseen_rows(table: pd.DataFrame, last_row: str) -> tuple[pd.DataFrame, list[pd.Timestamp], list[pd.Timestamp]]:
     """The rows after `last_row` with all features and a label; the days with a label but not all features; the days without a label."""
+    # A day twice in the table is stopped here, on the WHOLE table. score() below checks
+    # only the rows it gets: if the copy of a day lacks its label or a feature, model_rows
+    # drops the copy, and the broken table would pass unseen (review of 21.12.2026).
+    if not table.index.is_unique:
+        raise ValueError("a day is in the feature table more than once")
     after = table[table.index > pd.Timestamp(last_row)]
     # The same rows a model learns from (train.model_rows): all ten features and a label.
     # So the champion, persistence and the target baseline are scored on exactly the

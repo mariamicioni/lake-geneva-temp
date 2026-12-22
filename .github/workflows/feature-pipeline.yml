@@ -10,7 +10,9 @@
 #   6. checks that the new table is not too old (otherwise the job turns red),
 #   7. forecasts tomorrow with the champion and publishes the forecast once, as a file
 #      in the bucket (job "forecast", src/lakegeneva/inference/predict.py; MS3
-#      editorial point E1).
+#      editorial point E1),
+#   8. scores the published forecasts against the real means and stores the report for
+#      the web page (src/lakegeneva/monitoring/served.py; MS3 editorial point B2).
 # Who starts it (MS3 editorial point A1): a scheduler in Google Cloud, every 30 minutes
 # from 20:17 to 23:47 Swiss time, and a catch-up run in the morning (through "Run
 # workflow" with source "cloud-scheduler"). GitHub's own schedule below stays as a
@@ -397,6 +399,7 @@ jobs:
           printf '%s' "$GCP_SA_KEY" > "$RUNNER_TEMP/gcp-key.json"
           dvc remote modify --local storage credentialpath "$RUNNER_TEMP/gcp-key.json"
       - name: Get the feature table of this data version
+        id: table
         run: dvc pull data/features.dvc
 
       # The forecast. It publishes only the forecast of tonight's evening S (the one
@@ -429,3 +432,16 @@ jobs:
           if [ "$LAST_CHANCE" = "true" ]; then ARGS="$ARGS --last-chance"; fi
           # $ARGS without quotes on purpose: each option becomes its own word.
           uv run --locked python -m lakegeneva.inference.predict $ARGS
+
+      # The report for the web page (MS3 editorial point B2): the served forecasts of the
+      # last 14 days against the real means and persistence, and how many came on time.
+      # It comes after the forecast and can never hold it up: the forecast is already in
+      # the bucket. It also runs when the forecast step failed, because a missing forecast
+      # must show on the page too; only without the table there is nothing to score. If
+      # the report fails, the job turns red (an email), and the page keeps the last report
+      # with its time.
+      - name: Score the served forecasts and store the report for the web page
+        if: ${{ !cancelled() && steps.table.outcome == 'success' }}
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/gcp-key.json
+        run: uv run --locked python -m lakegeneva.monitoring.served --publish

@@ -2,13 +2,14 @@
 # How to run: `uv run pytest` (locally) - CI runs the same on every push.
 import datetime as dt
 import json
+import sys
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from lakegeneva.common import features
+from lakegeneva.common import feature_store, features
 from lakegeneva.inference import predict
 from lakegeneva.monitoring import served
 
@@ -112,15 +113,43 @@ def test_a_forecast_that_is_not_due_yet_is_not_missing(tmp_path):
     assert (summary["not_due"], summary["no_forecast"]) == (2, 0)
 
 
-def test_a_forecast_without_its_label_yet_is_shown_not_scored(tmp_path):
+@pytest.mark.parametrize(
+    ("issue", "expected"),
+    [
+        # The table of the evening of 21.12: 22.12 has not even started (the first live
+        # report, 22.12.2026, called this "no label", as if data were missing).
+        ("2026-12-21", served.WAITING),
+        # The table of the evening of 22.12: the day is not over yet.
+        ("2026-12-22", served.WAITING),
+        # The table of the evening of 23.12 must have the mean of 22.12. It has none, so
+        # BAFU sent too few readings: a real gap.
+        ("2026-12-23", served.NO_LABEL),
+    ],
+)
+def test_a_day_that_is_not_over_waits_and_only_a_due_label_is_missing(tmp_path, issue, expected):
     store = Stored(tmp_path)
     store.put("2026-12-21", swiss("2026-12-21", 20, 15))
 
-    per_day, summary = served.accuracy(store, table({}), dt.date(2026, 12, 22), dt.date(2026, 12, 22), swiss("2026-12-22", 9))
+    labels = table({}, last="2026-12-24", issue=issue)
+    per_day, summary = served.accuracy(store, labels, dt.date(2026, 12, 22), dt.date(2026, 12, 22), swiss("2026-12-23", 21))
 
-    assert per_day.loc[0, "status"] == served.NO_LABEL
+    # The forecast is shown either way, and it is never scored without a real mean.
+    assert per_day.loc[0, "status"] == expected
     assert per_day.loc[0, "forecast"] == 8.5
-    assert (summary["scored"], summary["no_label"], summary["mae_served"]) == (0, 1, None)
+    assert (summary["scored"], summary["mae_served"]) == (0, None)
+    assert (summary["waiting"], summary["no_label"]) == ((1, 0) if expected == served.WAITING else (0, 1))
+
+
+def test_a_label_that_came_early_is_scored_not_waiting(tmp_path):
+    # A rebuild after midnight can already have the mean of the day that just ended.
+    store = Stored(tmp_path)
+    store.put("2026-12-21", swiss("2026-12-21", 20, 15), forecast_degC=8.5)
+    labels = table({"2026-12-21": 8.4}, last="2026-12-23", issue="2026-12-22")
+
+    per_day, summary = served.accuracy(store, labels, dt.date(2026, 12, 22), dt.date(2026, 12, 22), swiss("2026-12-23", 0, 30))
+
+    assert per_day["status"].tolist() == [served.SCORED]
+    assert summary["mae_served"] == pytest.approx(0.1)
 
 
 def test_a_broken_file_is_shown_and_not_scored(tmp_path):
@@ -212,7 +241,12 @@ def test_the_report_has_everything_the_ui_needs_as_plain_json(tmp_path):
     assert result["rolling_accuracy"]["summary"]["scored"] == 1  # target day 20.12
     assert result["rolling_punctuality"]["summary"]["on_time"] == 3
     assert result["summary_punctuality"]["on_time_by_source"] == {"cloud-scheduler": 1}
-    assert result["summary_accuracy"]["not_due"] == 13 and result["summary_accuracy"]["no_label"] == 1
+    # Target day 22.12 has its forecast and waits for its real mean; nothing is missing.
+    window = result["summary_accuracy"]
+    assert (window["not_due"], window["waiting"], window["no_label"]) == (13, 1, 0)
+    # Every day has exactly one status: the counts add up to the window.
+    assert sum(window[key] for key in ("scored", "no_forecast", "no_label", "waiting", "broken", "not_due")) == window["days"] == 14
+    assert result["report_version"] == served.REPORT_VERSION
     # Plain JSON: no NaN anywhere (json.dumps refuses it with allow_nan=False).
     json.dumps(result, allow_nan=False)
 
@@ -252,3 +286,101 @@ def test_a_day_twice_in_the_table_stops_the_report(tmp_path):
 
     with pytest.raises(ValueError, match="more than once"):
         served.accuracy(store, twice, dt.date(2026, 12, 21), dt.date(2026, 12, 21), swiss("2026-12-24", 12))
+
+
+def test_the_real_means_stand_at_the_day_they_were_measured_newest_30_only():
+    # The label of row D is the mean of D+1: the chart must show it at D+1, not at D.
+    labels = {day.date().isoformat(): 8.0 + n / 10 for n, day in enumerate(pd.date_range("2026-11-01", "2026-12-20"))}
+    frame = table(labels, first="2026-11-01", last="2026-12-22")
+    frame.loc["2026-12-15", features.LABEL] = np.nan  # a day without a real mean is left out, not filled in
+
+    means = served.measured(frame)
+
+    assert len(means) == served.MEASURED_DAYS == 30
+    assert means[-1] == {"day": "2026-12-21", "mean": pytest.approx(labels["2026-12-20"])}
+    assert "2026-12-16" not in [point["day"] for point in means]
+    assert [point["day"] for point in means] == sorted(point["day"] for point in means)
+
+
+class FakeBucket:
+    """Remembers what is uploaded, like the bucket (a second upload replaces the first)."""
+
+    def __init__(self) -> None:
+        self.files: dict = {}
+
+    def blob(self, name: str) -> "FakeBucket.Blob":
+        return FakeBucket.Blob(self, name)
+
+    class Blob:
+        def __init__(self, bucket: "FakeBucket", name: str) -> None:
+            self.bucket, self.name = bucket, name
+
+        # No **kwargs: an option such as if_generation_match=0 (create-only, as for the
+        # forecasts) would stop the second report of an evening, so it must not be sent.
+        def upload_from_string(self, text: str, content_type: str) -> None:
+            self.bucket.files[self.name] = (text, content_type)
+
+
+def test_the_report_replaces_the_one_before():
+    bucket = FakeBucket()
+
+    served.store_report({"made_at_utc": "first"}, bucket)
+    where = served.store_report({"made_at_utc": "second"}, bucket)
+
+    assert where == "gs://lake-geneva-temp-data/monitoring/report.json"
+    assert list(bucket.files) == ["monitoring/report.json"]
+    text, content_type = bucket.files["monitoring/report.json"]
+    assert json.loads(text) == {"made_at_utc": "second"} and content_type == "application/json"
+
+
+def test_a_report_with_a_nan_is_never_uploaded():
+    # The page keeps the last sound report instead of getting one it cannot read.
+    bucket = FakeBucket()
+    with pytest.raises(ValueError):
+        served.store_report({"mae_served": float("nan")}, bucket)
+    assert bucket.files == {}
+
+
+@pytest.fixture
+def run_main(tmp_path, monkeypatch):
+    """Runs served.main() as from the command line, with a fake bucket and a fake table; gives the bucket."""
+
+    def run(*arguments: str, data: dict = PROVEN) -> FakeBucket:
+        store, bucket = Stored(tmp_path), FakeBucket()
+        store.bucket = bucket  # where store_report() uploads to
+        store.put("2026-12-21", swiss("2026-12-21", 20, 15))
+        monkeypatch.setattr(sys, "argv", ["served", *arguments])
+        monkeypatch.setattr(predict, "BucketStore", lambda: store)
+        monkeypatch.setattr(predict, "now", lambda: swiss("2026-12-21", 22))
+        monkeypatch.setattr(feature_store, "load_features", lambda path: (table({}, last="2026-12-21"), data))
+        run.bucket = bucket
+        served.main()
+        return bucket
+
+    return run
+
+
+def test_without_publish_the_command_only_prints(run_main, capsys):
+    assert run_main().files == {}
+    assert '"summary_accuracy"' in capsys.readouterr().out
+
+
+def test_with_publish_the_report_goes_to_the_bucket_with_its_data_version(run_main):
+    text, _ = run_main("--publish").files["monitoring/report.json"]
+    assert json.loads(text)["data"] == {"data_tag": PROVEN["data_tag"], "data_commit": PROVEN["data_commit"]}
+
+
+@pytest.mark.parametrize("arguments", [(), ("--publish",)])
+def test_a_table_that_dvc_does_not_prove_gives_no_numbers_at_all(run_main, capsys, arguments):
+    # The numbers of docs/ms4_summary.pdf come from this command.
+    with pytest.raises(SystemExit, match="not a proven data version"):
+        run_main(*arguments, data=PROVEN | {"data_matches_dvc": "no"})
+    assert run_main.bucket.files == {}
+    assert "summary_accuracy" not in capsys.readouterr().out
+
+
+def test_a_report_from_test_files_cannot_be_published(run_main, tmp_path):
+    with pytest.raises(SystemExit) as stopped:
+        run_main("--publish", "--store", str(tmp_path))
+    assert stopped.value.code == 2  # argparse: wrong use of the command
+    assert run_main.bucket.files == {}

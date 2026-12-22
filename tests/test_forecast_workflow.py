@@ -299,3 +299,39 @@ def test_the_catch_up_is_the_last_chance_however_it_is_sent(schedule, catch_up, 
         names = set(re.findall(r"[A-Za-z_]+", re.sub(r"'[^']*'", "", expression)))
         assert names <= {"or", "schedule", "catch_up", "True"}, names
         assert bool(eval(expression, {"__builtins__": {}}, {"schedule": schedule, "catch_up": catch_up})) is expected
+
+
+def test_the_report_comes_after_the_forecast_and_cannot_hold_it_up():
+    names = [s.get("name", "") for s in job()["steps"]]
+    report = step("Score the served forecasts")
+    # After the forecast step: whatever happens here, tonight's forecast is already stored.
+    assert names.index(report["name"]) > names.index("Forecast tomorrow and publish it once")
+    assert names[-1] == report["name"]
+    assert report["run"].strip() == "uv run --locked python -m lakegeneva.monitoring.served --publish"
+    assert report["env"] == {"GOOGLE_APPLICATION_CREDENTIALS": "${{ runner.temp }}/gcp-key.json"}
+    # A failing report turns the job red (an email); it is not hidden.
+    assert "continue-on-error" not in report
+
+
+@pytest.mark.parametrize(
+    ("table", "forecast", "expected"),
+    [
+        ("success", "success", True),
+        # A failed forecast must show on the page as well ("missing"): the report still runs.
+        # Without !cancelled() GitHub would skip this step after the failed one.
+        ("success", "failure", True),
+        # No table, nothing to score.
+        ("failure", "skipped", False),
+    ],
+)
+def test_the_report_also_runs_when_the_forecast_failed(table, forecast, expected):
+    assert step("Get the feature table")["id"] == "table"
+    expression = step("Score the served forecasts")["if"].removeprefix("${{").removesuffix("}}").strip()
+    # GitHub's own rule for a condition without a status function, as in runs() above.
+    if not re.search(r"\b(success|failure|always|cancelled)\(\)", expression):
+        expression = f"(table == 'success' and forecast == 'success') and ({expression})"
+    for github, python in (("!cancelled()", "True"), ("&&", " and "), ("steps.table.outcome", "table")):
+        expression = expression.replace(github, python)
+    names = set(re.findall(r"[A-Za-z_]+", re.sub(r"'[^']*'", "", expression)))
+    assert names <= {"True", "and", "table", "forecast"}, names
+    assert eval(expression, {"__builtins__": {}}, {"table": table, "forecast": forecast}) is expected
