@@ -2,7 +2,8 @@
 # Based on the Google Cloud documentation: Cloud Run "Deploy a container" and the gcloud
 # reference of run deploy, "Allowing public access", "Using WebSockets", "Set maximum
 # instances", "Rollbacks", Cloud Run pricing, Artifact Registry "Set up authentication for
-# Docker" and the gcloud reference of artifacts repositories create (read on 22.12.2026).
+# Docker" and the gcloud reference of artifacts repositories create; the upload program crane
+# from github.com/google/go-containerregistry (all read on 22.12.2026).
 #
 # Puts the web page (src/lakegeneva/app/, image Dockerfile.app) on Google Cloud Run: builds
 # the image of the current commit, stores it in Artifact Registry, and starts it under a
@@ -31,6 +32,30 @@ SERVICE="lake-geneva-page"            # the name in the public address
 IMAGES="web"                          # the folder for the images in Artifact Registry
 READER="lake-geneva-page"             # the identity of the page
 BUCKET="lake-geneva-temp-data"        # BUCKET in src/lakegeneva/app/reader.py
+# Google's own small program for images in a registry: a fixed version and its checksum from
+# the release page, so a changed download stops the script.
+CRANE="v0.22.1"
+CRANE_SHA256="0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0"
+
+# Uploads an image to Artifact Registry. Not with `docker push`: the Docker of Cloud Shell is
+# refused there ("connect: connection refused"), while other programs in the same window get
+# through. That stopped the first two deployments on 22.12.2026, and others report the same
+# since October 2026 (discuss.google.dev/t/421575). crane is such another program. It uses the
+# same Google login as Docker (gcloud auth configure-docker).
+upload_image() {
+  local image="$1" folder
+  folder="$(mktemp -d)"
+  # Deleted when the script ends, also after an error: the image file has some hundred MB.
+  trap "rm -rf '$folder'" EXIT
+  curl -fsSL -o "$folder/crane.tar.gz" \
+    "https://github.com/google/go-containerregistry/releases/download/$CRANE/go-containerregistry_Linux_x86_64.tar.gz"
+  # A wrong checksum stops the script here, before anything of the download is used.
+  echo "$CRANE_SHA256 *$folder/crane.tar.gz" | sha256sum --check --quiet
+  tar -xzf "$folder/crane.tar.gz" -C "$folder" crane
+  # The image out of Docker into a file, and the file into the registry.
+  docker save "$image" -o "$folder/image.tar"
+  retry "$folder/crane" push "$folder/image.tar" "$image"
+}
 
 # Is the page really there, for a visitor without any login? A new service and its public
 # right need some seconds to reach every Google server: 12 tries, 5 s apart.
@@ -103,7 +128,7 @@ main() {
   # NO_DEFAULT_ATTESTATIONS: one plain image, without the extra build papers that newer
   # versions of Docker store next to it.
   BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker build -f Dockerfile.app --build-arg "APP_VERSION=$commit" -t "$image" .
-  docker push "$image"
+  upload_image "$image"
 
   echo "4. The page on Cloud Run"
   # --allow-unauthenticated: public, no login (course requirement: a public web page).

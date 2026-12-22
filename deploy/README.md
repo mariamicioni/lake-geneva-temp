@@ -125,6 +125,18 @@ address stays the same for every later version. The script changes nothing if th
 not in the selected project, or if a file was changed after the commit. It says "online" only
 after the new version has answered a visitor without a login.
 
+The script uploads the image with `crane`, Google's own small program for images
+([go-containerregistry](https://github.com/google/go-containerregistry), a fixed version with
+its checksum), and not with `docker push`. Google's registry refuses the Docker of Cloud Shell
+("connection refused"), while other programs in the same window get through. That stopped the
+first two deployments on 22.12.2026, and
+[others report the same](https://discuss.google.dev/t/421575).
+
+Google gives the page two addresses, and both work. This project uses the one with the project
+number (it is in the main README): it is made only of the page's name, the project number and
+the region, so it stays the same even if the page is deleted and created again. The script
+prints the other one, with random letters, at the end.
+
 - What the page logged: `gcloud run services logs read lake-geneva-page --region=europe-west6 --limit=50`
 - Which commit was deployed last: `gcloud run services describe lake-geneva-page --region=europe-west6 --format="value(spec.template.spec.containers[0].image)"`
 - Back to an earlier version: in the console, Cloud Run → `lake-geneva-page` → Revision history → the three dots next to the version → Manage traffic → Send all traffic to one revision. The next run of `page.sh` sends all visitors to the new version again.
@@ -150,6 +162,8 @@ From Google's pricing pages, read on 22.12.2026. The machine is as small as the 
   the tab after looking.
 - Ten open tabs cost the same as one: the limit is one machine (`--max=1` for the whole
   service; Google may go over this limit for a short time).
+- Data sent to the visitors costs about 0.12 USD per GB. A first visit loads 5.5 MB, so
+  1,000 first visits cost about 0.65 USD.
 - Artifact Registry: 0.5 GB of images are free, then about 0.10 USD per GB and month. One
   image is about 0.19 GB. Old images can be deleted in the console. The scan for security
   problems is off, because it costs money per image.

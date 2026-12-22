@@ -309,9 +309,10 @@ def test_a_failed_scheduler_job_is_tried_again_and_then_stops_the_script(exists,
 # (one line each) and gives the answer of a healthy Google Cloud. `export -f`: the script
 # runs in a bash of its own, and exported functions reach it. The variables choose what goes
 # wrong: BUCKETS (the buckets of the project), CHANGED (what git status prints), HEALTH (the
-# page's answer), and the exit codes of git status (GIT), the deploy (DEPLOY) and the switch
-# of the visitors to the new version (TRAFFIC).
-FAKE_CLOUD = """
+# page's answer), and the exit codes of git status (GIT), the checksum of the upload program
+# (CHECKSUM), the upload (UPLOAD), the deploy (DEPLOY) and the switch of the visitors to the
+# new version (TRAFFIC). r: the backslashes in it are for bash, not for Python.
+FAKE_CLOUD = r"""
 gcloud() {
   echo "gcloud $*" >> "$CALLS"
   case "$*" in
@@ -324,10 +325,20 @@ gcloud() {
   esac
 }
 docker() { echo "docker $*" >> "$CALLS"; }
-curl() { echo "curl $*" >> "$CALLS"; echo "$HEALTH"; }
+curl() {
+  echo "curl $*" >> "$CALLS"
+  if [[ "$*" != *crane.tar.gz* ]]; then echo "$HEALTH"; fi
+}
+sha256sum() { echo "sha256sum $(cat)" >> "$CALLS"; return "$CHECKSUM"; }
+# tar -xzf <file> -C <folder> crane: puts a fake crane into the folder.
+tar() {
+  echo "tar $*" >> "$CALLS"
+  printf '#!/usr/bin/env bash\necho "crane $*" >> "$CALLS"\nexit "$UPLOAD"\n' > "$4/crane"
+  chmod +x "$4/crane"
+}
 git() { if [[ "$1" == status ]]; then printf '%s' "$CHANGED"; return "$GIT"; else echo 0123456789abcdef; fi; }
 sleep() { :; }
-export -f gcloud docker curl git sleep
+export -f gcloud docker curl sha256sum tar git sleep
 bash deploy/page.sh
 """
 
@@ -342,11 +353,20 @@ def run_page(tmp_path: Path, **what: str) -> tuple[subprocess.CompletedProcess, 
     calls = tmp_path / "calls.txt"
     calls.touch()
     healthy = {"PROJECT_SET": "my-project", "BUCKETS": f"another-bucket\n{reader.BUCKET}", "CHANGED": "", "GIT": "0"}
-    healthy |= {"MISSING": "1", "DEPLOY": "0", "TRAFFIC": "0", "HEALTH": "ok"}
-    # as_posix: Git's bash understands C:/... but not backslashes.
-    env = os.environ | healthy | what | {"CALLS": calls.as_posix()}
+    healthy |= {"MISSING": "1", "CHECKSUM": "0", "UPLOAD": "0", "DEPLOY": "0", "TRAFFIC": "0", "HEALTH": "ok"}
+    # as_posix: Git's bash understands C:/... but not backslashes. TMPDIR: where mktemp works.
+    env = os.environ | healthy | what | {"CALLS": calls.as_posix(), "TMPDIR": tmp_path.as_posix()}
     result = subprocess.run([runner, "-c", FAKE_CLOUD], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
     return result, calls.read_text(encoding="utf-8").splitlines()
+
+
+def folders_left(tmp_path: Path) -> list[str]:
+    """The folders that page.sh made (TMPDIR) and did not delete.
+
+    Looked up here and not by the names in the calls: on Windows, bash and Python write the
+    same folder differently (/tmp/... and C:/...), so Python would never find those names.
+    """
+    return [left.name for left in tmp_path.iterdir() if left.is_dir()]
 
 
 def one(calls: list[str], start: str) -> str:
@@ -363,14 +383,21 @@ def test_the_page_goes_online_with_the_image_of_the_current_commit(tmp_path):
     image = "europe-west6-docker.pkg.dev/my-project/web/lake-geneva-page:0123456789abcdef"
     build = one(calls, "docker build")
     assert "-f Dockerfile.app" in build and "APP_VERSION=0123456789abcdef" in build and f"-t {image}" in build
-    assert one(calls, "docker push") == f"docker push {image}"
+    # The upload: out of Docker into a file, and exactly this file into the registry. Never
+    # with `docker push`, which Cloud Shell's Docker cannot do (22.12.2026).
+    assert not [call for call in calls if call.startswith("docker push")]
+    upload = one(calls, "crane push")
+    file = upload.split()[2]
+    assert upload == f"crane push {file} {image}" and one(calls, "docker save") == f"docker save {image} -o {file}"
+    # The big file was in the folder of this test (TMPDIR) and is deleted afterwards.
+    assert tmp_path.name in file and not folders_left(tmp_path)
     deploy = one(calls, "gcloud run deploy")
     assert f"--image={image}" in deploy
     # All visitors to the new version, also after a rollback (review of 22.12.2026).
     traffic = one(calls, "gcloud run services update-traffic lake-geneva-page")
     assert "--to-latest" in traffic
     # Built, stored, deployed, visitors sent there, checked: in this order.
-    order = [calls.index(call) for call in (build, one(calls, "docker push"), deploy, traffic)]
+    order = [calls.index(call) for call in (build, one(calls, "docker save"), upload, deploy, traffic)]
     assert order == sorted(order) and calls[-1] == "curl -fsS --max-time 20 https://page.example/_stcore/health"
     # Reading setup.sh for its helpers must not run it: no scheduler, no token.
     assert not [call for call in calls if "scheduler" in call or "secrets" in call or "workflows" in call]
@@ -436,6 +463,32 @@ def test_the_page_script_stops_and_never_says_online_when_something_is_wrong(tmp
         # The script had only asked two questions: nothing was built, created or allowed.
         questions = {"gcloud config get-value project", "gcloud storage buckets list --format=value(name)"}
         assert set(calls) <= questions
+
+
+def test_the_upload_program_is_a_fixed_version_that_is_checked_before_it_runs(tmp_path):
+    _, calls = run_page(tmp_path)
+    download, check = one(calls, "curl -fsSL"), one(calls, "sha256sum")
+    assert "/google/go-containerregistry/releases/download/v0.22.1/" in download
+    # The checksum of exactly the downloaded file, before it is unpacked and before it runs.
+    file = download.split()[3]
+    assert check == f"sha256sum 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0 *{file}"
+    order = [calls.index(call) for call in (download, check, one(calls, f"tar -xzf {file}"), one(calls, "crane push"))]
+    assert order == sorted(order)
+
+
+@pytest.mark.parametrize(
+    ("what", "tries"),
+    [
+        ({"CHECKSUM": "1"}, 0),  # not the expected file: it never runs
+        ({"UPLOAD": "1"}, 3),  # the registry does not answer: three tries, then stop
+    ],
+)
+def test_without_the_image_in_the_registry_nothing_is_deployed(tmp_path, what, tries):
+    result, calls = run_page(tmp_path, **what)
+    assert result.returncode != 0 and "online" not in result.stdout
+    assert len([call for call in calls if call.startswith("crane push")]) == tries
+    assert not [call for call in calls if call.startswith("gcloud run")]
+    assert not folders_left(tmp_path)  # also after an error
 
 
 def test_the_page_script_has_unix_line_endings_and_stops_at_errors():
