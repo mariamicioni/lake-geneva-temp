@@ -25,8 +25,9 @@ Every evening, after the feature pipeline has stored the new data version (job
     python -m lakegeneva.inference.predict --service-day 2026-12-20  # the evening decided by the workflow
 """
 # Why the bucket and not a file in Git: the course rule "no data, model files or
-# mlruns/ in git" (Repository Guide), and the plan since MS1 (docs/architecture.png:
-# "writes predictions to GCS"). The UI and the monitoring read the files from there.
+# mlruns/ in git" (Repository Guide), and the plan since MS1 (the picture in
+# docs/proposal.pdf: "writes predictions to GCS"). The UI and the monitoring read the
+# files from there.
 #
 # Why one file per evening, create-only: a published forecast is what was served. It
 # must never change afterwards, also not by a second run of the same evening or by a
@@ -561,7 +562,7 @@ def main() -> None:
         )
     except ForecastError as problem:
         log(Result("error", str(problem)))
-        # Red job: GitHub sends an email. "::error" puts the text in the run summary.
+        # The job turns red. "::error" puts the text in the run summary.
         print(f"::error title=No forecast published::{problem}")
         sys.exit(1)
     except Exception as problem:

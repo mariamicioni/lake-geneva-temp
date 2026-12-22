@@ -59,7 +59,7 @@ from lakegeneva.features import check_fresh, ingest_water  # the readings of a d
 
 # From this Swiss time on, a try of the evening S is the last one before midnight: it
 # always rebuilds, so the evening's downloads are saved even if BAFU is still late. The
-# scheduler's last evening try is at 23:47; the try before it at 23:17.
+# scheduler's last evening try is at 23:42; the try before it at 23:12.
 LAST_TRY = dt.time(23, 40)
 
 # The longest wait for the earlier downloads (35 MB, normally about 20 s on GitHub).

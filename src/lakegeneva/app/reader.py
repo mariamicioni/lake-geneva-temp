@@ -1,9 +1,10 @@
 """What the web page reads: the published forecasts and the monitoring report, from the bucket.
 
-The page computes no forecast and no score of its own. The inference job writes the
-forecasts (inference/predict.py), the monitoring job writes the report
-(monitoring/served.py), and the page only shows what is in these files. So the page can
-never show another number than the one that was published.
+The page makes no forecast, and the mean errors come from the report. The inference job
+writes the forecasts (inference/predict.py), the monitoring job writes the report
+(monitoring/served.py), and the page shows what is in these files. So it can never show
+another forecast or mean error than the published one. Only the absolute errors of the
+single days are calculated on the page (page.py), from the numbers in the report.
 
     forecasts/<S>.json       one file per evening S, created once, never changed
     monitoring/report.json   the newest report, replaced after every evening run

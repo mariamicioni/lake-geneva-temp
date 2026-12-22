@@ -106,7 +106,7 @@ def test_the_forecast_job_reads_the_new_data_version_and_the_registry():
 
 def test_the_catch_up_run_is_the_last_chance():
     # The catch-up run (03:29 UTC, or a manual catch-up run) passes --last-chance: a
-    # still delayed evening turns the job red there, so a missing forecast sends an email.
+    # still delayed evening turns the job red there, so a missing forecast is seen.
     forecast = step("Forecast tomorrow")
     assert "29 3 * * *" in crons(WORKFLOW)
     assert forecast["env"]["LAST_CHANCE"] == (
@@ -309,7 +309,7 @@ def test_the_report_comes_after_the_forecast_and_cannot_hold_it_up():
     assert names[-1] == report["name"]
     assert report["run"].strip() == "uv run --locked python -m lakegeneva.monitoring.served --publish"
     assert report["env"] == {"GOOGLE_APPLICATION_CREDENTIALS": "${{ runner.temp }}/gcp-key.json"}
-    # A failing report turns the job red (an email); it is not hidden.
+    # A failing report turns the job red; it is not hidden.
     assert "continue-on-error" not in report
 
 

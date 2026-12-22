@@ -1,7 +1,6 @@
 """The feature store: read the feature table of one data version, and say which version it is.
 
-Training reads the table only through load_features(), and so will the live forecast
-in MS4. Every MLflow run logs the version that load_features() names, and a model is
+The training and the live forecast read the table only through load_features(). Every MLflow run logs the version that load_features() names, and a model is
 registered only if that version is proven (track.py), so each registered model
 points to exactly one data version.
 

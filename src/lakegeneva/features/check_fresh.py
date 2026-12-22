@@ -9,7 +9,7 @@ issue day D for S is the newest day up to S whose readings before 18:00 are comp
   the job ran, so the inputs for the forecast of S+1 are missing. The step stays green,
   but shows a warning in the summary of the run.
 - No D, D older than the day before S, or a feature missing in the row of D: the job
-  turns red and GitHub sends an email. A value outside the limits of its feature counts
+  turns red. A value outside the limits of its feature counts
   as missing (features.PLAUSIBLE_FEATURES, MS3 editorial point A3).
 
     python -m lakegeneva.features.check_fresh                            # S from the clock
@@ -32,9 +32,8 @@ feature_store.load_features) and give its evening with --table and --service-day
 # had only 66 to 84 of the 90 readings before 18:00 when the job ran on 6 evenings; on
 # the other 10 D was S. All 6 days reached 108 readings in a later download, so the
 # readings came late. A red job on so many nights would only say that, and the next
-# night downloads the missing readings again. For the live forecast in MS4, an on-time
-# forecast needs D = S (MAX_DELAY_DAYS = 0 there, with a second run later in the
-# evening, review point E4).
+# night downloads the missing readings again. The live forecast needs D = S
+# (inference/predict.py), and the scheduler tries again every 30 minutes.
 # Why a separate step after the data is stored, and not inside build_features: the
 # newest files are saved even if the check fails. And an older data version can still
 # be rebuilt, for example with the Docker command in the README.
@@ -52,7 +51,7 @@ from lakegeneva.common import feature_store, features  # the features and the is
 MAX_DELAY_DAYS = 1
 # The start of the service evening: 19:00 UTC, which is 20:00 or 21:00 in Switzerland,
 # after the 18:00 cutoff. The evening tries start a little later (the scheduler in
-# Google Cloud from 19:17 UTC, GitHub's own schedule at 19:29 UTC; MS3 editorial point
+# Google Cloud from 19:12 UTC, GitHub's own schedule at 19:29 UTC; MS3 editorial point
 # A1: off the full hour), but the boundary stays at 19:00 on purpose: then the first
 # try already belongs to the new evening (review of 20.12.2026).
 SCHEDULE_HOUR_UTC = 19
@@ -168,7 +167,7 @@ def main() -> None:
         "--service-day", type=dt.date.fromisoformat, help="the service evening S, YYYY-MM-DD (default: from the clock)"
     )
     # Only D = S passes: the question of the catch-up run (feature-pipeline.yml, MS2
-    # review point E4) and later of the live forecast in MS4, which needs the row of S.
+    # review point E4) and of the live forecast, which needs the row of S.
     parser.add_argument(
         "--require-on-time", action="store_true", help="fail also when D is the day before S (delayed)"
     )

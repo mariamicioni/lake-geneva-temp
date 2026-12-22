@@ -125,8 +125,10 @@ def main() -> None:
     now = dt.datetime.now(dt.UTC)
     # Defaults for the daily run: tomorrow (the day we predict) and the 7 days
     # before today, as UTC days (tomorrow's Swiss day ends at 22:00 or 23:00 UTC,
-    # so it is inside). A 48-hour-old forecast is never changed afterwards, so the
-    # overlap with earlier runs is harmless and fills in a missed day.
+    # so it is inside). The overlap with earlier runs fills in a missed day, and it is
+    # harmless: a 48-hour-old forecast does not change afterwards. One exception so far: on
+    # 16.12.2026 Open-Meteo calculated the sunshine of 10 hours again, at most 0.47 hours
+    # less per day (found on 22.12.2026). Then the newest download counts (features.py).
     end = args.end or now.date() + dt.timedelta(days=1)
     start = args.start or now.date() - dt.timedelta(days=7)
     hourly = fetch(start, end)

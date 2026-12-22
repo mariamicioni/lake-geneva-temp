@@ -140,7 +140,7 @@ def walk_forward(
         i = rows.index.get_loc(day)  # the position of the day to forecast
         # The forecast is the last reading plus the predicted change. This step is not
         # written here: it is forecasting.temperature(), the same function that the
-        # live forecast (MS4) will use on the registered model. So the forecast that
+        # live forecast uses on the registered model (inference/predict.py). So the forecast that
         # is tested here and the live forecast cannot differ in this step
         # (training-serving skew). Before, the step was a line of its own here:
         # last[i] + model.predict(x[i : i + 1])[0], and the numbers are the same
@@ -415,7 +415,7 @@ def main() -> None:
 
 def outcome(decision: dict) -> str | None:
     """Why the run must end red (exit code 1), or None if it ends green."""
-    # Red means: GitHub sends an email and a person looks at it.
+    # Red means: a person must look at it.
     problems = []
     # A version that did not pass the gate: it stays registered with its tags, and the
     # champion stays the same. A model on an unproven data version is not registered at

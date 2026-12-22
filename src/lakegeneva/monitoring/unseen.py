@@ -18,6 +18,12 @@ What this number is and is not:
   would have been; v8 served that day.
 - It decides nothing. A few days a week are far too few for a decision, and a rule
   would have to be fixed first. A ratio above 1 only prints a warning.
+- It is no gate check, although MS3 review B suggested one for later: "the previous
+  champion must not be worse than persistence over the last four weeks". A "no" of the
+  gate would keep the old champion, and that is the model with the bad score. And four
+  weeks are too short: on the validation year the winter policy is 6.5 % better than
+  persistence (274 forecasts), but it is worse in 58 of the 247 windows of 28 days
+  (calculated on 22.12.2026). The loss in winter is checked by the gate itself (G6).
 
 Run by hand, read-only (writes nothing to MLflow; needs the feature table, `dvc pull`):
     uv run python -m lakegeneva.monitoring.unseen               # the champion

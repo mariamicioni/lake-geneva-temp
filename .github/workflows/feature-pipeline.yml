@@ -14,7 +14,7 @@
 #   8. scores the published forecasts against the real means and stores the report for
 #      the web page (src/lakegeneva/monitoring/served.py; MS3 editorial point B2).
 # Who starts it (MS3 editorial point A1): a scheduler in Google Cloud, every 30 minutes
-# from 20:17 to 23:47 Swiss time, and a catch-up run in the morning (through "Run
+# from 20:12 to 23:42 Swiss time, and a catch-up run in the morning (through "Run
 # workflow" with source "cloud-scheduler"). GitHub's own schedule below stays as a
 # fallback; GitHub often starts it hours late. Every such run first checks in the job
 # "ready" whether the evening is already on time; a try of the scheduler also asks,
@@ -314,8 +314,8 @@ jobs:
       #     evening S (MS2 review point A2): D = S is on time; D = the day before S
       #     stays green with a warning in the run summary (S had fewer than 90
       #     readings before 18:00 when the job ran, or no row yet); no D, an older D
-      #     or a missing feature in the row of D turns the job red, and GitHub sends
-      #     an email. It comes last, so the files of this run are already saved.
+      #     or a missing feature in the row of D turns the job red.
+      #     It comes last, so the files of this run are already saved.
       #     S is the evening the job "ready" decided for this run, the same one the
       #     job "forecast" uses (review of 19.12.2026). Without that job (a manual
       #     run without catch_up) SERVICE_DAY is empty and the clock names S.
@@ -408,7 +408,7 @@ jobs:
       # its version number, on a data version that DVC proves. On a delayed evening
       # (the row of S is not ready) it publishes nothing and stays green with a
       # warning; in a catch-up run (03:29 UTC, the scheduler's morning run, or by hand)
-      # that is an error, so a missing forecast always sends an email.
+      # that is an error, so a missing forecast always turns the job red.
       - name: Forecast tomorrow and publish it once
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/gcp-key.json
@@ -438,7 +438,7 @@ jobs:
       # It comes after the forecast and can never hold it up: the forecast is already in
       # the bucket. It also runs when the forecast step failed, because a missing forecast
       # must show on the page too; only without the table there is nothing to score. If
-      # the report fails, the job turns red (an email), and the page keeps the last report
+      # the report fails, the job turns red, and the page keeps the last report
       # with its time.
       - name: Score the served forecasts and store the report for the web page
         if: ${{ !cancelled() && steps.table.outcome == 'success' }}

@@ -46,7 +46,7 @@ from lakegeneva.training import gate, train  # the six checks that decide about 
 # The MLflow experiment (a folder of runs) and the registered model.
 EXPERIMENT = "lake-geneva-temp"
 MODEL_NAME = "lake-geneva-temp"
-# The alias of the model that the live forecast will use (MS4).
+# The alias of the model that the live forecast uses (inference/predict.py).
 CHAMPION = "champion"
 # The tag with the time the alias REALLY moved to a version (UTC, ISO 8601), written only
 # after the move worked. The tag "gate" is written before the move, so "passed" alone

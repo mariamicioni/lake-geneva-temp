@@ -32,7 +32,7 @@ reporting the result (README, MLflow), never for a decision.
 # What this gate is for: it guards against BREAKAGE in a weekly job: a bug in the code,
 # old data that changed, a broken feature, a wrong model. It does not prove that the
 # new model is better on new days. That question needs days the model has never seen
-# with their labels: the monitoring of the live forecast in MS4 answers it.
+# with their labels: monitoring/unseen.py answers it at each retrain.
 #
 # What G1 and G2 really measure: the validation MAE comes from the walk-forward test on
 # the validation days, with a new model for every day. So it measures the training

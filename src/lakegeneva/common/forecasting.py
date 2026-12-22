@@ -6,7 +6,7 @@ temperature, the last reading must be added again. This file is the only place w
 that step is made. It has two users:
 
 - the walk-forward test of the training pipeline (train.walk_forward), and
-- the live forecast of MS4, on the model it loads from the MLflow registry.
+- the live forecast (inference/predict.py), on the model it loads from the MLflow registry.
 """
 # Why one shared file: training-serving skew. Before, "last reading + change" was one
 # line inside train.walk_forward, and the registered model
@@ -37,7 +37,7 @@ that step is made. It has two users:
 # things protect against using it as a temperature: the MLflow signature of the
 # model names its output MODEL_OUTPUT (track.log_run), the run parameter "target"
 # says what the model predicts, and tests/test_track.py loads the champion the way
-# MS4 will and checks that the result is a temperature.
+# the live forecast does and checks that the result is a temperature.
 
 from typing import Protocol  # type hint: "anything that has these methods"
 

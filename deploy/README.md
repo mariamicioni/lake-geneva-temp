@@ -22,7 +22,7 @@ Cloud Scheduler (Zurich, Swiss time)
 |---|---|---|
 | `feature-evening` | every 30 minutes, 20:12–23:42 (8 tries; in summer 6, the Workflow skips the tries before 19:00 UTC) | `feature-pipeline.yml` |
 | `feature-morning` | 06:17 | `feature-pipeline.yml` with `catch_up: true` (the last chance of the evening) |
-| `retrain-monday` | Monday 07:17 | `retrain.yml` (at most one automatic retrain per week, `week_check.py`) |
+| `retrain-monday` | Monday 07:17 | `retrain.yml` (not again if a champion was already promoted this week, `week_check.py`) |
 
 The evening tries do not rebuild the data every 30 minutes. The job `ready` first checks
 whether the evening is already on time, and if not, whether BAFU has enough readings yet

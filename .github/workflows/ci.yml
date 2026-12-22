@@ -58,8 +58,8 @@ jobs:
 
       # Build the image. cache-from/cache-to keep the layers between runs, so an
       # unchanged package layer is not installed again. load: true keeps the image
-      # on this machine for the check below; push: false, because MS2 only needs
-      # the image to build - publishing it belongs to the deployment (MS4).
+      # on this machine for the check below; push: false: this image is only a check
+      # that the pipeline runs in a container. The daily job runs without it.
       - uses: docker/build-push-action@v7
         with:
           context: .

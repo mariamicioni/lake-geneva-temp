@@ -17,7 +17,7 @@
 #      but the water-only one from December to February) to MLflow on DagsHub and
 #      registers the winter policy (since 19.12.2026; before, the full model); the alias
 #      "champion" moves to it only if it passes the gate (src/lakegeneva/training/gate.py).
-#      A version that does not pass turns the run red, so GitHub sends an email.
+#      A version that does not pass turns the run red.
 # Nothing is committed: the result lives in MLflow, not in Git.
 name: Retrain
 

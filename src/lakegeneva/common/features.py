@@ -273,9 +273,10 @@ def load_weather(raw_dir: Path | str = "data/raw") -> pd.DataFrame:
     # time, so that for each hour and each column last() takes the value of the newest
     # download. last() skips empty cells, so a newer download with a gap cannot delete
     # a good value of an older one (the same rule as in load_water). A 48-hour-old
-    # forecast does not change, so the copies should be equal anyway. Checked on
-    # 31.10.2026: 264 hours are in several files, no value differs and none was lost,
-    # so this rule protects against a future partial answer and changes no table today.
+    # forecast normally does not change, so the copies are equal (checked on 31.10.2026:
+    # 264 hours are in several files, no value differs and none was lost). One exception so
+    # far: on 16.12.2026 Open-Meteo calculated the sunshine of 10 hours again, at most 0.47
+    # hours less per day; the newest value counts (found on 22.12.2026).
     hours = hours.sort_values("fetched_at_utc")
     hours = hours.groupby("time_utc", as_index=False)[[TEMPERATURE, SUNSHINE, WIND_SPEED, WIND_DIRECTION]].last()
     # Swiss local time WITH summer time: this decides to which Swiss day an hour belongs.
