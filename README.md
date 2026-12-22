@@ -1,6 +1,8 @@
 # Lake Geneva Temperature Forecast
 
-The goal: predict tomorrow's mean water temperature of Lake Geneva at Geneva (BAFU station 2606, Rhône at Genève Halle de l'Île, where the lake drains). The forecast will be made every evening from the data measured before 18:00 and compared with persistence ("tomorrow = the temperature now"). What runs today: the feature pipeline every evening and the training pipeline every Monday. The live forecast comes in MS4.
+**Live page: <https://lake-geneva-page-439274751636.europe-west6.run.app>** (public, no login, online until at least 17.01.2027). It shows the newest forecast, the errors so far and how many forecasts came on time. After a quiet time the first visit takes some seconds.
+
+The goal: predict tomorrow's mean water temperature of Lake Geneva at Geneva (BAFU station 2606, Rhône at Genève Halle de l'Île, where the lake drains). The forecast is made every evening from the data measured before 18:00 and compared with persistence ("tomorrow = the temperature now"). All three pipelines run by themselves in the cloud: features and forecast every evening, training every Monday. The page only shows what they publish.
 
 Built as the MLOps HS26 semester project (HSLU) with the Feature / Training / Inference (FTI) pipeline architecture.
 
@@ -193,7 +195,8 @@ The page computes no forecast and no score. It shows the files that the pipeline
 src/lakegeneva/
   features/    feature pipeline (ingest, backfill, build the table)
   training/    training pipeline (read the feature table, train, test walk-forward, log and register with MLflow, promotion gate)
-  inference/   inference pipeline, empty until MS4 (load model, predict, serve)
+  inference/   inference pipeline (load the champion, predict tomorrow, publish the forecast in the bucket)
+  monitoring/  scores the published forecasts every evening, and the champion on new days at each retrain
   app/         the public web page (Streamlit): shows the published forecasts and the monitoring report
   common/      shared code: feature definition, the read path of the feature table (feature store), baselines, forecast from the model's change, names of the raw files, weather location
 tests/         unit tests (run in CI); fixtures/ holds the small test sample
@@ -242,7 +245,7 @@ I build this project on what the MLOps HS26 course teaches. When a file follows 
 | `src/lakegeneva/app/page.py`, `.streamlit/config.toml` | Streamlit [19] and Vega-Altair [20] documentation | Written for this project; shows only what the pipelines published, and says openly when a forecast is old, missing or not judged yet |
 | `src/lakegeneva/app/reader.py` | The file layouts of `inference/predict.py` and `monitoring/served.py` | Written for this project; loads no MLflow and no scikit-learn, and a test keeps the layouts equal to the pipelines |
 | `Dockerfile.app` | Block 1 exercise, Part C (multi-stage image, non-root, HEALTHCHECK with Python) [5] | Streamlit instead of FastAPI, only the dependency group `app`, port 8080 for Google Cloud Run, base images pinned by digest |
-| `deploy/page.sh` | Google Cloud documentation of Cloud Run (`gcloud run deploy`, public access, WebSockets, prices) and Artifact Registry [21] | Written for this project; an identity that may only read the bucket, at most one machine, and the image is named after the Git commit |
+| `deploy/page.sh` | Google Cloud documentation of Cloud Run (`gcloud run deploy`, public access, WebSockets, prices) and Artifact Registry [21]; `crane` uploads the image [22] | Written for this project; an identity that may only read the bucket, at most one machine, and the image is named after the Git commit |
 | `DATACARD.md` | Block 1 lecture: document column names, dtypes and missing-value handling in a DATACARD.md [4] | Written for this project |
 
 **AI use:** Anthropic Claude helped me write and test the code and the documentation. 
@@ -269,3 +272,4 @@ I build this project on what the MLOps HS26 course teaches. When a file follows 
 [19] Streamlit (2026). Streamlit, version 1.69.0: documentation in the package (`st.metric`, `st.altair_chart`, `st.cache_data`, `AppTest`, `streamlit config show`). checked on 22.12.2026
 [20] Vega-Altair developers (2026). Vega-Altair, version 6.4.0: documentation in the package. checked on 22.12.2026
 [21] Google Cloud (2026). Cloud Run and Artifact Registry documentation and prices. accessed on 22.12.2026 from docs.cloud.google.com/run/docs, docs.cloud.google.com/artifact-registry/docs and cloud.google.com/run/pricing
+[22] Google (2026). go-containerregistry, version 0.22.1: `crane push` and the checksums of the release. accessed on 22.12.2026 from github.com/google/go-containerregistry
