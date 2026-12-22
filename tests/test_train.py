@@ -235,7 +235,7 @@ def test_evaluate_compares_with_persistence_in_each_window():
 
     result = train.evaluate(rows, forecast)
 
-    assert list(result.index) == ["test, all year", "test, change > 0.8", "test, Oct-Jan"]
+    assert list(result.index) == ["test, all year", "test, change > 0.8", "test, Oct-Jan", "after the test"]
     assert result.loc["test, all year", "model"] == 0
     assert result.loc["test, all year", "gain_%"] == pytest.approx(100)
     # The target is 20 % below the target baseline (the frozen trend factor).
@@ -245,6 +245,40 @@ def test_evaluate_compares_with_persistence_in_each_window():
     # The big-change days also as events (runs of consecutive days, review point B3).
     big = baselines.big_change_days(rows.loc[forecast.index])
     assert result.loc["test, change > 0.8", "events"] == baselines.count_events(rows.index[big.to_numpy()])
+
+
+def test_the_days_after_the_test_period_cannot_change_the_test_result():
+    # MS3 editorial point B1. 20.11. to 09.12.2026: 9 test days, then 11 days after them.
+    rows = fake_rows(20, start="2026-11-20")
+    forecast = rows["water_last"].rename("forecast")
+    before = train.evaluate(rows, forecast)
+    assert before.loc["test, all year", "days"] == 9
+    assert before.loc["after the test", "days"] == 11
+
+    # A wild label on every later day, the first one (29.11.) included.
+    changed = rows.copy()
+    changed.loc[changed.index >= pd.Timestamp("2026-11-29"), features.LABEL] += 100
+    after = train.evaluate(changed, forecast)
+
+    # All numbers of the test period stay: the error, the target, the events.
+    test = ["test, all year", "test, change > 0.8", "test, Oct-Jan"]
+    pd.testing.assert_frame_equal(after.loc[test], before.loc[test])
+    # Only the window of the later days sees the change.
+    assert before.loc["after the test", "model"] < 5 and after.loc["after the test", "model"] > 90
+
+
+def test_the_forecasts_go_on_after_the_test_period(monkeypatch):
+    monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
+    monkeypatch.setattr(train, "ALPHAS", (0.1, 100.0))
+    # 01.12.2024 to 18.02.2025 (29 test days) and 20.11. to 03.12.2026 (9 test days and 5
+    # days after the test).
+    table = pd.concat([fake_rows(80, start="2024-12-01"), fake_rows(14, start="2026-11-20", seed=1)])
+
+    for name, result in train.run(table).items():
+        # The later days are a series of their own: forecast, and shown, but not test days.
+        assert result["forecast"].index.max() == pd.Timestamp("2026-12-03"), name
+        assert result["evaluation"].loc["test, all year", "days"] == 38, name
+        assert result["evaluation"].loc["after the test", "days"] == 5, name
 
 
 def test_the_october_to_january_window_goes_by_the_day_that_is_forecast():

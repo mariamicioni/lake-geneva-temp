@@ -132,6 +132,26 @@ def test_flat_metrics_names_every_number_and_skips_empty_ones():
     }
 
 
+def test_the_days_after_the_test_have_their_own_metric_names():
+    # They must never be mixed up with the test metrics of a run (MS3 editorial point B1).
+    evaluation = pd.DataFrame({"days": [677, 20], "model": [0.43, 0.2]}, index=["test, all year", "after the test"])
+
+    metrics = track.flat_metrics(evaluation)
+
+    assert metrics == {"test_days": 677, "test_mae": 0.43, "after_test_days": 20, "after_test_mae": 0.2}
+
+
+def test_the_saved_forecasts_say_which_days_belong_to_the_test():
+    # 28.11.2026 is the last test day; the error of the "test" lines is the logged test error.
+    days = pd.DatetimeIndex(["2026-11-27", "2026-11-28", "2026-11-29"])
+    rows = pd.DataFrame({"water_last": [9.0, 9.1, 9.2], "label_water_mean_d1": [9.1, 9.2, 9.3]}, index=days)
+
+    table = track.forecast_table(pd.Series([9.0, 9.0, 9.0], index=days, name="forecast"), rows)
+
+    assert list(table["period"]) == ["test", "test", "after the test"]
+    assert list(table.columns) == ["forecast", "water_last", "label_water_mean_d1", "period"]
+
+
 def test_a_run_logs_three_runs_and_registers_the_winter_policy(local_mlflow, trained):
     results, rows, data, table = trained
 
@@ -142,6 +162,8 @@ def test_a_run_logs_three_runs_and_registers_the_winter_policy(local_mlflow, tra
     # The code version, the data version and the test result are in every run.
     assert (runs["params.git_commit"] != "").all()
     assert (runs["params.data_md5"] != "").all()
+    # The frozen test period too: runs with the same two days can be compared.
+    assert set(runs["params.test_first"]) == {"2025-01-21"} and set(runs["params.test_last"]) == {"2026-11-28"}
     for name, result in results.items():
         run = runs[runs["tags.mlflow.runName"] == name].iloc[0]
         assert run["metrics.test_mae"] == pytest.approx(result["evaluation"].loc["test, all year", "model"])

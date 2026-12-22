@@ -179,8 +179,22 @@ def test_retrain_replay_also_scores_the_validation_year_without_test_labels(smal
     pd.testing.assert_frame_equal(again[columns], replay[columns])
 
 
-def test_without_the_06_utc_files_only_question_4_is_skipped(small, monkeypatch, capsys, tmp_path):
+def test_the_comparisons_stop_at_the_last_test_day(small, monkeypatch):
     rows, _ = small
+    monkeypatch.setattr(train, "ALPHAS", (0.1,))
+    # 25.11. to 04.12.2026: four more test days and six days after the test (MS3
+    # editorial point B1). The tables of the README must not grow with new days.
+    late = pd.concat([rows, fake_rows(10, start="2026-11-25", seed=1)])
+    same_weather = late[features.WEATHER_FEATURES].copy()
+
+    for comparison in (experiments.forecast_comparison, experiments.lake_point_comparison):
+        table, _ = comparison(late, same_weather)
+        assert (table["test days"] == 69 + 4).all(), comparison.__name__
+
+
+def test_without_the_06_utc_files_only_question_4_is_skipped(small, monkeypatch, capsys, tmp_path):
+    # With four more test days and one day after the test period (29.11.2026).
+    rows = pd.concat([small[0], fake_rows(5, start="2026-11-25", seed=1)])
     # The no-key rebuild of the README has no files of the 06:00 UTC runs. Before, the
     # script stopped at question 4 and never reached question 6 (review of 01.12.2026).
     data = {"data_requested": "fake", "data_tag": "none", "data_md5": "none", "data_matches_dvc": "unknown"}
@@ -191,6 +205,7 @@ def test_without_the_06_utc_files_only_question_4_is_skipped(small, monkeypatch,
 
     printed = capsys.readouterr().out
     assert "skipped: No single-run files" in printed
+    assert "73 test days from 21.01.2025 to 28.11.2026" in printed
     # The questions before and after it still run.
     assert "3 Retrain" in printed
     assert "6 Season" in printed

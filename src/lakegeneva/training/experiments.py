@@ -324,7 +324,7 @@ def forecast_comparison(rows: pd.DataFrame, single: pd.DataFrame) -> tuple[pd.Da
     }
     result, errors = {}, {}
     for name, part in variants.items():
-        test_days = part.index[part.index >= baselines.TEST_START]
+        test_days = baselines.test_days(part)
         # Each variant chooses its own setting on its validation days, as in train.py.
         alpha = train.choose_alpha(part, train.FEATURES_FULL)[0]
         forecast = train.walk_forward(part, train.FEATURES_FULL, alpha, test_days)
@@ -384,7 +384,7 @@ def lake_point_comparison(rows: pd.DataFrame, lake: pd.DataFrame) -> tuple[pd.Da
     }
     result, errors, validation_errors = {}, {}, {}
     for name, (part, columns) in variants.items():
-        test_days = part.index[part.index >= baselines.TEST_START]
+        test_days = baselines.test_days(part)
         # Each version chooses its own setting on its validation days, as in train.py,
         # and its validation MAE at that setting is the number that decides.
         alpha, validation = train.choose_alpha(part, columns)
@@ -627,10 +627,14 @@ def main() -> None:
         f"proven by DVC: {data['data_matches_dvc']}"
     )
     rows = train.model_rows(table)
-    test_days = rows.index[rows.index >= baselines.TEST_START]
+    test_days = baselines.test_days(rows)
     # The setting of each model, chosen on the validation year only (as in train.py).
     alphas = {name: train.choose_alpha(rows, columns)[0] for name, columns in train.FEATURE_SETS.items()}
-    print(f"{len(test_days)} test days from {test_days.min():%d.%m.%Y}; alpha {alphas}; MAE in degC")
+    # The frozen test period (MS3 editorial point B1): new days do not change these tables.
+    print(
+        f"{len(test_days)} test days from {test_days.min():%d.%m.%Y} to {test_days.max():%d.%m.%Y}; "
+        f"alpha {alphas}; MAE in degC"
+    )
 
     print("\n1 Ladder: is the model worth its training?")
     print(ladder(rows, test_days, alphas).round(3).to_string())

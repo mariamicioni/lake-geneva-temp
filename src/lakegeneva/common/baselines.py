@@ -35,8 +35,19 @@ TARGET_GAIN = 0.20
 # known at 18:00 (walk-forward). The day just before is not used: its label is
 # the mean of the test day itself, and that day is not over at 18:00.
 TEST_START = pd.Timestamp("2025-01-21")
+# The last test day, frozen (MS3 editorial point B1). It is an issue day like all dates
+# here, the day on which the forecast is made: its forecast is for 29.11.2026. Before,
+# every new day became one more test day, so the verdict could change only because of the
+# days that are counted: the model of MS3 missed its two targets by just 0.0135 and
+# 0.0219 degC. The rule for the date looks at no result: it is the last test day of the MS3
+# report (677 test days, data version data-2026-11-29). The days after it are a series of
+# their own: they are shown with the same measures, but no target is judged on them.
+TEST_END = pd.Timestamp("2026-11-28")
 # The first day with all features: the validation days run from here to 19.01.2025.
 VALIDATION_START = pd.Timestamp("2024-01-21")
+
+# The name of the window with those later days, in every table of results.
+AFTER_TEST = "after the test"
 
 # --- The target baseline: chosen on the validation days, then frozen ------------
 # Before, the target was 20 % below the STRONGER of the two baselines on each
@@ -196,6 +207,11 @@ def bootstrap_mae_difference(
     return diff.mean(), low, high
 
 
+def test_days(rows: pd.DataFrame) -> pd.DatetimeIndex:
+    """The test days among these rows: from TEST_START to TEST_END, both included."""
+    return rows.index[(rows.index >= TEST_START) & (rows.index <= TEST_END)]
+
+
 def report(table: pd.DataFrame) -> pd.DataFrame:
     """Both baselines on the same days, for every window the milestone summary needs."""
     # Only days on which the model can be tested too: all features and a label.
@@ -208,8 +224,8 @@ def report(table: pd.DataFrame) -> pd.DataFrame:
     big = big_change_days(table)
     # The days on which the target baseline was chosen (see TREND_FACTOR).
     validation = pd.Series(table.index.isin(validation_days(table).index), index=table.index)
-    # The days that count for the success criterion: all features, from TEST_START on.
-    test = all_features & (table.index >= TEST_START)
+    # The days that count for the success criterion: all features, TEST_START to TEST_END.
+    test = all_features & pd.Series(table.index.isin(test_days(table)), index=table.index)
     windows = {
         "validation, all year": validation,
         "validation, change > 0.8": validation & big,
@@ -217,6 +233,8 @@ def report(table: pd.DataFrame) -> pd.DataFrame:
         "test, Oct-Jan": test & oct_jan,
         "test, change > 0.8": test & big,
         "test, Oct-Jan, change > 0.8": test & oct_jan & big,
+        # The days after the frozen test period: shown, but no target is judged on them.
+        AFTER_TEST: all_features & (table.index > TEST_END),
         # The same windows over all days with all features (validation year included).
         "all features, all year": all_features,
         "all features, Oct-Jan": all_features & oct_jan,

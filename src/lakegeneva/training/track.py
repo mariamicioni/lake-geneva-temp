@@ -59,7 +59,13 @@ STAMP_PAUSE_S = 5
 # The one result of train.run() that is registered: the served winter policy.
 SERVED = train.POLICY
 # Short metric names for the windows of train.evaluate().
-WINDOW_NAMES = {"test, all year": "test", "test, change > 0.8": "big_change", "test, Oct-Jan": "oct_jan"}
+WINDOW_NAMES = {
+    "test, all year": "test",
+    "test, change > 0.8": "big_change",
+    "test, Oct-Jan": "oct_jan",
+    # The days after the frozen test period (MS3 editorial point B1).
+    baselines.AFTER_TEST: "after_test",
+}
 COLUMN_NAMES = {
     "days": "days",
     # Only in the big-change window: runs of consecutive big-change days (review point B3).
@@ -86,6 +92,16 @@ def git_commit() -> str:
     # changed code cannot be repeated from the commit alone, so it gets a mark.
     changed = git("status", "--porcelain", "--untracked-files=no")
     return commit + ("-dirty" if changed else "")
+
+
+def forecast_table(forecast: pd.Series, rows: pd.DataFrame) -> pd.DataFrame:
+    """Every forecast next to the last reading, the real mean and its period: "test" or "after the test"."""
+    # The later days stand in the same file. Without the column "period", somebody who
+    # calculates the error of the whole file would get another number than test_mae
+    # (review of 22.12.2026).
+    table = forecast.to_frame().join(rows[["water_last", "label_water_mean_d1"]])
+    table["period"] = ["test" if day <= baselines.TEST_END else baselines.AFTER_TEST for day in table.index]
+    return table
 
 
 def flat_metrics(evaluation: pd.DataFrame) -> dict:
@@ -164,6 +180,11 @@ def log_run(name: str, result: dict, rows: pd.DataFrame, versions: dict, summary
                 # be told apart: the older runs have no trend_factor.
                 "target_baseline": "water_last + trend_factor * water_trend_3d",
                 "trend_factor": baselines.TREND_FACTOR,
+                # The frozen test period (MS3 editorial point B1): the test metrics of all
+                # runs with the same two days are on the same days. Older runs do not
+                # have these params; their test period ended with their newest label.
+                "test_first": baselines.TEST_START.date().isoformat(),
+                "test_last": baselines.TEST_END.date().isoformat(),
                 "training_rows": len(rows),
                 "first_row": rows.index.min().date().isoformat(),
                 "last_row": rows.index.max().date().isoformat(),
@@ -199,7 +220,7 @@ def log_run(name: str, result: dict, rows: pd.DataFrame, versions: dict, summary
         )
         # The tables behind the numbers, to read or compare later.
         mlflow.log_text(result["evaluation"].to_csv(), "evaluation.csv")
-        mlflow.log_text(result["forecast"].to_frame().join(rows[["water_last", "label_water_mean_d1"]]).to_csv(), "test_forecasts.csv")
+        mlflow.log_text(forecast_table(result["forecast"], rows).to_csv(), "test_forecasts.csv")
         # The final model, trained on all rows. input_example: a few real rows, so the
         # model page shows which columns the model expects (its "signature"). For the
         # winter policy one of them is the month of the forecast day (inputs_for).

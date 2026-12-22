@@ -3,8 +3,9 @@
 The model is a Ridge regression. It predicts tomorrow's CHANGE (tomorrow's mean
 minus the last reading before 18:00), and the forecast is the last reading plus
 that change (common/forecasting.py, shared with the live forecast). It is tested on
-the test days from 21.01.2025 the way it will be used live: for every test day it is
-trained again on the earlier days only (walk-forward).
+the test days, 21.01.2025 to 28.11.2026, the way it is used live: for every test day it
+is trained again on the earlier days only (walk-forward). The days after the test period
+get their forecasts in the same way, but they are shown apart (MS3 editorial point B1).
 
 What is served is the winter policy (MS3 editorial point A2): the full model with the
 weather, but from December to February the water-only model (common/winter_policy.py;
@@ -205,7 +206,7 @@ def check_every_day_forecast(forecast: pd.Series, days: Iterable[pd.Timestamp]) 
 
 
 def evaluate(rows: pd.DataFrame, forecast: pd.Series) -> pd.DataFrame:
-    """The model against the two baselines on the test days, in the windows of the success criterion."""
+    """The model against the two baselines: the windows of the frozen test period, and the days after it."""
     # Every day of the forecast must be a real number (no NaN, no infinity).
     check_every_day_forecast(forecast, forecast.index)
     part = rows.loc[forecast.index]
@@ -216,10 +217,15 @@ def evaluate(rows: pd.DataFrame, forecast: pd.Series) -> pd.DataFrame:
     error_trend = (baselines.target_baseline(part) - part[features.LABEL]).abs()
     # October to January by the day that is forecast (tomorrow), as in baselines.py.
     forecast_month = (part.index + pd.Timedelta(days=1)).month
+    # The test period ends on a fixed day (MS3 editorial point B1). The later days have
+    # their own window, so a new day can never change the test result or the verdict.
+    # Only the end is checked here: run() gives no day before TEST_START.
+    in_test = part.index <= baselines.TEST_END
     windows = {
-        "test, all year": np.ones(len(part), dtype=bool),
-        "test, change > 0.8": baselines.big_change_days(part).to_numpy(),
-        "test, Oct-Jan": forecast_month.isin([10, 11, 12, 1]),
+        "test, all year": in_test,
+        "test, change > 0.8": in_test & baselines.big_change_days(part).to_numpy(),
+        "test, Oct-Jan": in_test & forecast_month.isin([10, 11, 12, 1]),
+        baselines.AFTER_TEST: ~in_test,
     }
     result = []
     for name, in_window in windows.items():
@@ -239,8 +245,8 @@ def evaluate(rows: pd.DataFrame, forecast: pd.Series) -> pd.DataFrame:
                 # The success criterion of the README: 20 % below the TARGET baseline
                 # on the same days. Always the same baseline: before, it was the
                 # better of the two on these days, so it could switch as test days
-                # came in (MS2 review point B1). The number itself still moves a
-                # little with every new test day; the baseline and its factor do not.
+                # came in (MS2 review point B1). Since the test period ends on a fixed
+                # day, the number does not move with new days either (MS3 point B1).
                 "target": baselines.target_mae(mae_trend),
                 # The gain against the same baseline, so "gain_% >= 20" means the
                 # target is met.
@@ -331,14 +337,16 @@ def policy_result(rows: pd.DataFrame, full: dict, winter: dict) -> dict:
 def run(table: pd.DataFrame) -> dict:
     """Choose the setting, test walk-forward and train the final model for both feature sets; then the winter policy."""
     rows = model_rows(table)
-    test_days = rows.index[rows.index >= baselines.TEST_START]
+    # From the first test day to the newest day with a label: the frozen test period and
+    # the days after it. evaluate() keeps the two apart.
+    days = rows.index[rows.index >= baselines.TEST_START]
     results = {}
     for name, columns in FEATURE_SETS.items():
         alpha, validation_errors = choose_alpha(rows, columns)
-        forecast = walk_forward(rows, columns, alpha, test_days)
-        # Every test day must have a forecast: walk_forward skips a day when it has too
-        # few earlier rows, and such a day must not quietly drop out of the result.
-        check_every_day_forecast(forecast, test_days)
+        forecast = walk_forward(rows, columns, alpha, days)
+        # Every one of these days must have a forecast: walk_forward skips a day when it
+        # has too few earlier rows, and such a day must not quietly drop out of the result.
+        check_every_day_forecast(forecast, days)
         results[name] = {
             "alpha": alpha,
             "validation_mae": validation_errors,

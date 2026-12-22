@@ -184,6 +184,32 @@ def test_report_counts_only_the_test_days_from_21_01_2025():
     assert result.loc["all features, all year", "days"] == 20
 
 
+def test_the_test_period_is_frozen_on_the_days_of_the_ms3_report():
+    # 21.01.2025 to 28.11.2026: the 677 test days of the MS3 report (MS3 editorial point
+    # B1). Whoever changes one of the two dates changes the verdict, so this test asks.
+    period = pd.date_range(baselines.TEST_START, baselines.TEST_END)
+    assert len(period) == 677
+    # Both dates belong to the test period, the days next to them do not.
+    rows = pd.DataFrame(index=pd.date_range("2025-01-20", "2026-11-29"))
+    assert baselines.test_days(rows).equals(period)
+
+
+def test_report_shows_the_days_after_the_test_period_apart():
+    # 20.11. to 09.12.2026: 9 test days and 11 days after the test.
+    table = feature_rows(20, start="2026-11-20")
+    # Only complete days count, in both windows: one test day misses a feature, and the
+    # newest day has no label yet (as on every evening).
+    table.loc["2026-11-21", "air_temp_fc_d1"] = np.nan
+    table.loc["2026-12-09", features.LABEL] = np.nan
+
+    result = baselines.report(table)
+
+    assert result.loc["test, all year", "days"] == 9 - 1
+    assert result.loc["test, Oct-Jan", "days"] == 9 - 1
+    assert result.loc["after the test", "days"] == 11 - 1
+    assert result.loc["after the test", "first_day"] == pd.Timestamp("2026-11-29").date()
+
+
 def test_report_gives_no_interval_for_a_handful_of_days():
     # 10 of the 60 days change by 1 °C: too few days (under 35) for an interval.
     table = feature_rows(60)
