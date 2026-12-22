@@ -1,0 +1,20 @@
+# Settings of the web page (Streamlit reads this file from the folder it is started in).
+
+[server]
+# Do not open a browser on the machine that runs the page (there is none on Cloud Run).
+headless = true
+
+[client]
+# The page is public: no developer menu, and an error never shows code or paths to visitors
+# (the full error is still written to the log of Cloud Run).
+toolbarMode = "minimal"
+showErrorDetails = "none"
+
+[browser]
+# No usage statistics to Streamlit about the visitors.
+gatherUsageStats = false
+
+[theme]
+# One theme, so the colours of the chart are always seen on the background they were checked on.
+base = "light"
+primaryColor = "#257de0"

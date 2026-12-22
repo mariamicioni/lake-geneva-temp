@@ -103,3 +103,42 @@ jobs:
             lake-geneva-features:ci
           docker run --rm --network none -v "$PWD/tests/fixtures/replay:/replay:ro" -v "$PWD/replay-out:/out:ro" \
             lake-geneva-features:ci python /replay/check_table.py /out/features.parquet
+
+  # Third job: the image of the public web page (Dockerfile.app, MS4), next to the image of
+  # the feature pipeline and not after it: the two do not need each other.
+  page-image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.app
+          load: true
+          push: false
+          tags: lake-geneva-page:ci
+          build-args: APP_VERSION=${{ github.sha }}
+          # A cache of its own (scope), otherwise the two images overwrite each other's layers.
+          cache-from: type=gha,scope=page
+          cache-to: type=gha,mode=max,scope=page
+
+      # The page is run once inside the image, on the saved example files and without any
+      # internet, and its headline is read (tests/fixtures/app/check_page.py).
+      - name: Check that the page shows the example forecast
+        run: |
+          docker run --rm --network none -e LAKEGENEVA_APP_DATA=/files \
+            -v "$PWD/tests/fixtures/app:/files:ro" \
+            lake-geneva-page:ci python /files/check_page.py /app/src/lakegeneva/app/page.py
+
+      # Then the real server with the image's OWN default command, as on Cloud Run. The
+      # check above does not start it: the first image (22.12.2026) showed the page well in
+      # the tests, but its server stopped at once because of a setting. curl asks up to 30
+      # times, one second apart; if it never gets an answer, the log of the server is shown.
+      - name: Check that the web server starts
+        run: |
+          docker run -d --name page -p 8080:8080 -e LAKEGENEVA_APP_DATA=/files \
+            -v "$PWD/tests/fixtures/app:/files:ro" lake-geneva-page:ci
+          curl --fail --silent --show-error --max-time 5 --retry 30 --retry-delay 1 --retry-all-errors \
+            http://localhost:8080/_stcore/health || { docker logs page; exit 1; }

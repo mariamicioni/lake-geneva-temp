@@ -23,7 +23,17 @@ build-backend = "hatchling.build"
 packages = ["src/lakegeneva"]
 
 [dependency-groups]
+# The packages of the public web page (src/lakegeneva/app/). Its image installs only this
+# group (Dockerfile.app: --only-group app), so it has no scikit-learn and no MLflow. The
+# feature pipeline and its image (--no-dev) get none of these.
+app = [
+    "google-cloud-storage>=3.18.2",
+    "streamlit>=1.69.0",
+    "tzdata>=2026.5",
+]
 dev = [
+    # The page's packages too: CI runs the page in its tests.
+    { include-group = "app" },
     "mlflow>=3.18",
     "pip>=26",
     "pytest>=9.1.1",

@@ -1,0 +1,231 @@
+{
+ "report_version": 1,
+ "made_at_utc": "2026-12-22T07:27:26+00:00",
+ "data": {
+  "data_tag": "data-2026-12-21",
+  "data_commit": "cbfa860783b131d35320020aa139ad5c57ecec47"
+ },
+ "table_issue_day": "2026-12-21",
+ "stale": false,
+ "rolling_accuracy": {
+  "summary": {
+   "first": "2026-12-20",
+   "last": "2026-12-20",
+   "days": 1,
+   "scored": 1,
+   "no_forecast": 0,
+   "no_label": 0,
+   "waiting": 0,
+   "broken": 0,
+   "not_due": 0,
+   "mae_served": 0.25659853158256496,
+   "mae_persistence": 0.07784722222222307,
+   "mae_target_baseline": 0.08224264705882511,
+   "diff_vs_persistence": 0.1787513093603419,
+   "ratio_vs_persistence": 3.2961809587768913,
+   "model_versions": [
+    "8"
+   ]
+  },
+  "days": [
+   {
+    "target_day": "2026-12-20",
+    "evening": "2026-12-19",
+    "status": "scored",
+    "forecast": 8.385554246195213,
+    "persistence": 8.72,
+    "target_baseline": 8.724395424836603,
+    "model_version": "8",
+    "part": "full",
+    "label": 8.642152777777778
+   }
+  ]
+ },
+ "rolling_punctuality": {
+  "summary": {
+   "first": "2026-12-19",
+   "last": "2026-12-21",
+   "counted": 3,
+   "on_time": 3,
+   "late": 0,
+   "missing": 0,
+   "broken": 0,
+   "on_time_by_source": {
+    "manual": 1,
+    "github-schedule": 1,
+    "cloud-scheduler": 1
+   }
+  },
+  "evenings": [
+   {
+    "evening": "2026-12-19",
+    "published_at_utc": "2026-12-19T19:59:48+00:00",
+    "source": "manual",
+    "status": "on time"
+   },
+   {
+    "evening": "2026-12-20",
+    "published_at_utc": "2026-12-20T22:13:08+00:00",
+    "source": "github-schedule",
+    "status": "on time"
+   },
+   {
+    "evening": "2026-12-21",
+    "published_at_utc": "2026-12-21T19:15:13+00:00",
+    "source": "cloud-scheduler",
+    "status": "on time"
+   }
+  ]
+ },
+ "summary_accuracy": {
+  "first": "2026-12-22",
+  "last": "2027-01-04",
+  "days": 14,
+  "scored": 0,
+  "no_forecast": 0,
+  "no_label": 0,
+  "waiting": 1,
+  "broken": 0,
+  "not_due": 13,
+  "mae_served": null,
+  "mae_persistence": null,
+  "mae_target_baseline": null,
+  "diff_vs_persistence": null,
+  "ratio_vs_persistence": null,
+  "model_versions": []
+ },
+ "summary_punctuality": {
+  "first": "2026-12-21",
+  "last": "2027-01-03",
+  "counted": 1,
+  "on_time": 1,
+  "late": 0,
+  "missing": 0,
+  "broken": 0,
+  "on_time_by_source": {
+   "cloud-scheduler": 1
+  }
+ },
+ "measured": [
+  {
+   "day": "2026-11-20",
+   "mean": 8.060972222222222
+  },
+  {
+   "day": "2026-11-21",
+   "mean": 7.726875000000001
+  },
+  {
+   "day": "2026-11-22",
+   "mean": 7.748749999999999
+  },
+  {
+   "day": "2026-11-23",
+   "mean": 7.662708333333334
+  },
+  {
+   "day": "2026-11-24",
+   "mean": 7.903402777777777
+  },
+  {
+   "day": "2026-11-25",
+   "mean": 8.98486111111111
+  },
+  {
+   "day": "2026-11-26",
+   "mean": 9.411041666666668
+  },
+  {
+   "day": "2026-11-27",
+   "mean": 9.525208333333333
+  },
+  {
+   "day": "2026-11-28",
+   "mean": 9.544305555555555
+  },
+  {
+   "day": "2026-11-29",
+   "mean": 9.42361111111111
+  },
+  {
+   "day": "2026-11-30",
+   "mean": 9.652361111111112
+  },
+  {
+   "day": "2026-12-01",
+   "mean": 9.592222222222222
+  },
+  {
+   "day": "2026-12-02",
+   "mean": 9.372847222222223
+  },
+  {
+   "day": "2026-12-03",
+   "mean": 9.421180555555557
+  },
+  {
+   "day": "2026-12-04",
+   "mean": 9.463680555555555
+  },
+  {
+   "day": "2026-12-05",
+   "mean": 9.373055555555556
+  },
+  {
+   "day": "2026-12-06",
+   "mean": 9.122569444444444
+  },
+  {
+   "day": "2026-12-07",
+   "mean": 8.929583333333333
+  },
+  {
+   "day": "2026-12-08",
+   "mean": 8.819166666666668
+  },
+  {
+   "day": "2026-12-09",
+   "mean": 8.699305555555556
+  },
+  {
+   "day": "2026-12-10",
+   "mean": 8.793888888888889
+  },
+  {
+   "day": "2026-12-11",
+   "mean": 8.933611111111112
+  },
+  {
+   "day": "2026-12-12",
+   "mean": 8.848472222222222
+  },
+  {
+   "day": "2026-12-13",
+   "mean": 8.74388888888889
+  },
+  {
+   "day": "2026-12-14",
+   "mean": 8.796597222222223
+  },
+  {
+   "day": "2026-12-15",
+   "mean": 8.82798611111111
+  },
+  {
+   "day": "2026-12-16",
+   "mean": 8.740694444444445
+  },
+  {
+   "day": "2026-12-18",
+   "mean": 8.655277777777776
+  },
+  {
+   "day": "2026-12-19",
+   "mean": 8.689722222222223
+  },
+  {
+   "day": "2026-12-20",
+   "mean": 8.642152777777778
+  }
+ ]
+}

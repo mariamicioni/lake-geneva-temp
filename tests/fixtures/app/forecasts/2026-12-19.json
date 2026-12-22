@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "issue_day": "2026-12-19",
+  "target_day": "2026-12-20",
+  "forecast_degC": 8.385554246195213,
+  "persistence_degC": 8.72,
+  "target_baseline_degC": 8.724395424836603,
+  "model": {
+    "name": "lake-geneva-temp",
+    "version": "8",
+    "run_id": "cb93d213252d4e5598a699ad8feafd2e",
+    "last_training_row": "2026-12-12",
+    "part": "full"
+  },
+  "data": {
+    "data_md5": "40373c725ad1fd98c2fc7636d7b1d7d7.dir",
+    "data_commit": "e93264018effcbd4e7bc48a87882d5b069b100a7",
+    "data_tag": "data-2026-12-19",
+    "data_matches_dvc": "yes",
+    "features_md5": "0dfefbc4ed582252dacbe1c8f5695725"
+  },
+  "inputs": {
+    "water_mean_d0": 8.681764705882353,
+    "water_last": 8.72,
+    "water_mean_3d": 8.666804733727812,
+    "water_trend_3d": -0.058605664488018405,
+    "flow_mean_d0": 264.33344117647056,
+    "air_temp_fc_d1": 6.133333333333333,
+    "sunshine_fc_d1": 3.187038888888889,
+    "wind_max_fc_d1": 16.4,
+    "wind_sw_fc_d0": 4.456082404474521,
+    "wind_sw_fc_d1": 7.121244445797276
+  },
+  "readings_before_cutoff": 102,
+  "code_commit": "e93264018effcbd4e7bc48a87882d5b069b100a7",
+  "made_at_utc": "2026-12-19T19:59:47+00:00",
+  "run": {
+    "trigger": "workflow_dispatch",
+    "schedule": "none",
+    "github_run_id": "50532613165",
+    "github_run_attempt": "1",
+    "job_started_at_utc": "2026-12-19T19:59:13Z"
+  }
+}

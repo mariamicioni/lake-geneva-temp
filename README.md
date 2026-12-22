@@ -181,12 +181,20 @@ docker run --rm -v "$PWD/data/raw:/app/data/raw:ro" -v "$PWD/out:/app/data/featu
 ```
 On Linux the user in the container must be allowed to write to `out/`: run `mkdir -p out` first and add `--user "$(id -u):$(id -g)"` after `--rm`.
 
+The web page (MS4) on saved example files, no key needed. It has its own image, `Dockerfile.app`, without the packages of the pipelines:
+```bash
+docker build -f Dockerfile.app -t lake-geneva-page .
+docker run --rm -p 8080:8080 -e LAKEGENEVA_APP_DATA=/files -v "$PWD/tests/fixtures/app:/files:ro" lake-geneva-page   # then open http://localhost:8080
+```
+The page computes no forecast and no score. It shows the files that the pipelines write into the bucket: the published forecasts (`forecasts/`) and the monitoring report (`monitoring/report.json`, replaced after every evening run). The example forecasts are from December 2026, so the page then says that there is no newer one. With the bucket key in `GOOGLE_APPLICATION_CREDENTIALS`, `uv run streamlit run src/lakegeneva/app/page.py` shows the real files at http://localhost:8501.
+
 ## Repository layout
 ```
 src/lakegeneva/
   features/    feature pipeline (ingest, backfill, build the table)
   training/    training pipeline (read the feature table, train, test walk-forward, log and register with MLflow, promotion gate)
   inference/   inference pipeline, empty until MS4 (load model, predict, serve)
+  app/         the public web page (Streamlit): shows the published forecasts and the monitoring report
   common/      shared code: feature definition, the read path of the feature table (feature store), baselines, forecast from the model's change, names of the raw files, weather location
 tests/         unit tests (run in CI); fixtures/ holds the small test sample
 data/          raw/ and features/ (not in Git: DVC pointer files raw.dvc, features.dvc)
@@ -194,6 +202,7 @@ data/          raw/ and features/ (not in Git: DVC pointer files raw.dvc, featur
 notebooks/     exploration only
 docs/          proposal and milestone summaries
 Dockerfile     image of the feature pipeline
+Dockerfile.app image of the web page (settings in .streamlit/config.toml)
 DATACARD.md    columns, units and gap rules of the data
 ```
 
@@ -229,6 +238,9 @@ I build this project on what the MLOps HS26 course teaches. When a file follows 
 | `src/lakegeneva/training/experiments.py` | SW09 lecture, "Your pipeline": baseline ladder, how much data, how often to retrain [14]; MS2 review point B2: forecast run and weather point | Own experiments on this project's data; the lecture's scripts are not used |
 | `src/lakegeneva/training/track.py` | Block 1 exercise solution, `train.py`: log the parameters, the git commit, the metrics and the model; register it; alias `champion` [5] | The DVC data version is logged too; the evaluation tables are saved with each run; the signature names the output (a change); the gate (`gate.py`) decides about the alias, and a person can promote by hand |
 | `src/lakegeneva/training/gate.py` | Review point B3 (15.11.2026) and a second review of the design (17.11.2026): no decision from the test days, fail-closed | Written for this project |
+| `src/lakegeneva/app/page.py`, `.streamlit/config.toml` | Streamlit [19] and Vega-Altair [20] documentation | Written for this project; shows only what the pipelines published, and says openly when a forecast is old, missing or not judged yet |
+| `src/lakegeneva/app/reader.py` | The file layouts of `inference/predict.py` and `monitoring/served.py` | Written for this project; loads no MLflow and no scikit-learn, and a test keeps the layouts equal to the pipelines |
+| `Dockerfile.app` | Block 1 exercise, Part C (multi-stage image, non-root, HEALTHCHECK with Python) [5] | Streamlit instead of FastAPI, only the dependency group `app`, port 8080 for Google Cloud Run, base images pinned by digest |
 | `DATACARD.md` | Block 1 lecture: document column names, dtypes and missing-value handling in a DATACARD.md [4] | Written for this project |
 
 **AI use:** Anthropic Claude helped me write and test the code and the documentation. 
@@ -252,3 +264,5 @@ I build this project on what the MLOps HS26 course teaches. When a file follows 
 [16] Open-Meteo (2026). Weather Forecast API, parameter `cell_selection` (land, sea, nearest). accessed on 26.11.2026 from open-meteo.com/en/docs
 [17] GitHub (2026). Workflow commands for GitHub Actions: `::warning title=...::message`. accessed on 26.11.2026 from docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands
 [18] Astral (2026). Ruff, version 0.17.6: rules E, F, UP, B and ANN (`ruff check --show-settings`, docs.astral.sh/ruff/rules). checked on 27.11.2026
+[19] Streamlit (2026). Streamlit, version 1.69.0: documentation in the package (`st.metric`, `st.altair_chart`, `st.cache_data`, `AppTest`, `streamlit config show`). checked on 22.12.2026
+[20] Vega-Altair developers (2026). Vega-Altair, version 6.4.0: documentation in the package. checked on 22.12.2026
