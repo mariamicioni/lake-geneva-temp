@@ -1,8 +1,8 @@
 """One way to the internet for all download scripts, with a replay mode for checks.
 
-Normally open_url() is urllib.request.urlopen(). If the environment variable
-LAKEGENEVA_REPLAY names a folder, it reads the saved answer of the same API from
-that folder instead, and nothing goes to the internet:
+Normally open_url() sends the request with urllib.request.urlopen() and reads the whole
+answer. If the environment variable LAKEGENEVA_REPLAY names a folder, it reads the saved
+answer of the same API from that folder instead, and nothing goes to the internet:
 
     LAKEGENEVA_REPLAY=tests/fixtures/replay python -m lakegeneva.features.run_pipeline
 
@@ -15,7 +15,10 @@ the nightly job runs. The saved answers are in tests/fixtures/replay/ (README th
 # requests change every day; the saved answer is the same for all of them.
 # Why not a fake web server: the BAFU API needs POST requests, and a file is simpler.
 
+import http.client  # HTTPException: the connection broke off in the middle of the answer
+import io  # BytesIO: the finished answer, which can be read like a file
 import os  # os.environ: is the replay mode on?
+import urllib.error  # HTTPError: the API answered with an error code
 import urllib.parse  # splits a URL into its host and path
 import urllib.request  # the real request
 from pathlib import Path  # the folder of the saved answers
@@ -42,12 +45,25 @@ def answer_name(url: str) -> str:
 
 
 def open_url(request: urllib.request.Request, timeout: float) -> IO[bytes]:
-    """The answer to `request`: from the web, or from the replay folder if LAKEGENEVA_REPLAY is set."""
+    """The whole answer to `request`: from the web, or from the replay folder if LAKEGENEVA_REPLAY is set."""
     folder = os.environ.get(REPLAY)
     if not folder:
-        # The normal case: the real request, exactly as before (the tests replace
-        # urllib.request.urlopen with a fake, and that still works through here).
-        return urllib.request.urlopen(request, timeout=timeout)
+        # The normal case: the real request (the tests replace urllib.request.urlopen with
+        # a fake, and that still works through here). The answer is read to its end here,
+        # because a connection can break off in the middle. Python reports that as an
+        # HTTPException. That is no OSError, so no download tried again, and the water did
+        # not switch to existenz.ch (found on 22.12.2026). ConnectionError is an OSError.
+        try:
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    return io.BytesIO(response.read())
+            except urllib.error.HTTPError as answer:
+                # An error code (e.g. 400) has a text too, and a script may read it later.
+                # So it is also read to its end here, where a broken connection is noticed.
+                text = io.BytesIO(answer.read())
+                raise urllib.error.HTTPError(answer.url, answer.code, answer.msg, answer.hdrs, text) from None
+        except http.client.HTTPException as error:
+            raise ConnectionError(f"the answer broke off ({error!r})") from error
     path = Path(folder) / answer_name(request.full_url)
     if not path.is_file():
         raise MissingAnswer(f"replay mode ({REPLAY}={folder}): no saved answer {path.name} for {request.full_url}")
