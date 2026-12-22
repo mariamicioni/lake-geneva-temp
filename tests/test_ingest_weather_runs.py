@@ -7,8 +7,6 @@
 # can fail or return new data, so we replace the API with a fixed fake answer.
 import csv
 import datetime as dt
-import io
-import json
 
 import pytest
 
@@ -16,19 +14,23 @@ from lakegeneva.common import features
 from lakegeneva.features import ingest_weather_runs
 
 
+class RequestSent(Exception):
+    """The fake internet stops here: a test of the request needs no answer (those are in test_open_meteo.py)."""
+
+
 def test_fetch_asks_for_the_48_hour_old_values(monkeypatch):
-    # A stand-in for urllib.request.urlopen: it remembers the URL it was called
-    # with and returns a tiny answer as bytes, like a real HTTP response.
+    # A stand-in for urllib.request.urlopen: it remembers the URL it was called with.
     urls = []
 
     def fake_urlopen(request, timeout):
         urls.append(request.full_url)
-        return io.BytesIO(json.dumps({"hourly": {"time": []}}).encode())
+        raise RequestSent
 
     # monkeypatch (a pytest helper) swaps urlopen for the fake during this test only.
     monkeypatch.setattr(ingest_weather_runs.urllib.request, "urlopen", fake_urlopen)
 
-    ingest_weather_runs.fetch(dt.date(2024, 1, 20), dt.date(2024, 1, 21))
+    with pytest.raises(RequestSent):
+        ingest_weather_runs.fetch(dt.date(2024, 1, 20), dt.date(2024, 1, 21))
 
     [url] = urls  # exactly one request was sent
     # Every variable is asked for as its 48-hour-old version ...
@@ -48,11 +50,12 @@ def test_fetch_can_ask_for_the_nearest_grid_cell(monkeypatch):
 
     def fake_urlopen(request, timeout):
         urls.append(request.full_url)
-        return io.BytesIO(json.dumps({"hourly": {"time": []}}).encode())
+        raise RequestSent
 
     monkeypatch.setattr(ingest_weather_runs.urllib.request, "urlopen", fake_urlopen)
 
-    ingest_weather_runs.fetch(dt.date(2024, 1, 20), dt.date(2024, 1, 21), 46.44, 6.49, cell_selection="nearest")
+    with pytest.raises(RequestSent):
+        ingest_weather_runs.fetch(dt.date(2024, 1, 20), dt.date(2024, 1, 21), 46.44, 6.49, cell_selection="nearest")
 
     [url] = urls
     assert "latitude=46.44&longitude=6.49" in url

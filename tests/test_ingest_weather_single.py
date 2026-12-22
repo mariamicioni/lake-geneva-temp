@@ -8,7 +8,6 @@
 import csv
 import datetime as dt
 import io
-import json
 import urllib.error
 
 import pytest  # pytest.raises: checks that an error really happens
@@ -16,18 +15,23 @@ import pytest  # pytest.raises: checks that an error really happens
 from lakegeneva.features import ingest_weather_single
 
 
+class RequestSent(Exception):
+    """The fake internet stops here: a test of the request needs no answer (those are in test_open_meteo.py)."""
+
+
 def test_fetch_run_asks_for_the_06_utc_run_of_the_day(monkeypatch):
-    # A stand-in for urllib.request.urlopen: it remembers the URL and returns a tiny answer.
+    # A stand-in for urllib.request.urlopen: it remembers the URL.
     urls = []
 
     def fake_urlopen(request, timeout):
         urls.append(request.full_url)
-        return io.BytesIO(json.dumps({"hourly": {"time": []}}).encode())
+        raise RequestSent
 
     # monkeypatch (a pytest helper) swaps urlopen for the fake during this test only.
     monkeypatch.setattr(ingest_weather_single.urllib.request, "urlopen", fake_urlopen)
 
-    ingest_weather_single.fetch_run(dt.date(2026, 10, 27))
+    with pytest.raises(RequestSent):
+        ingest_weather_single.fetch_run(dt.date(2026, 10, 27))
 
     [url] = urls  # exactly one request was sent
     assert "run=2026-10-27T06:00" in url  # the 06:00 UTC run of that day

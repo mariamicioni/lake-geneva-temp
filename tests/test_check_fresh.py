@@ -100,7 +100,53 @@ def test_a_feature_missing_on_the_issue_day_fails_although_an_older_row_is_compl
 
     passed, _, text = check_fresh.check_issue_day(table, EVENING)
 
-    assert not passed and "misses wind_sw_fc_d1" in text
+    # An empty value is simply missing: the text names it without any number.
+    assert not passed and text.endswith("misses wind_sw_fc_d1")
+
+
+def test_the_table_of_the_review_with_other_units_does_not_pass():
+    # Review A of MS3 changed a finished table: no sun, the wind in m/s and the air
+    # temperature in Kelvin. The check still said "on time" (editorial point A3).
+    evening = pd.Timestamp("2026-11-25")
+    table = table_until("2026-11-25")
+    table.loc[evening, ["air_temp_fc_d1", "wind_max_fc_d1", "sunshine_fc_d1"]] = [281.65, 18 / 3.6, 0.0]
+
+    passed, _, text = check_fresh.check_issue_day(table, EVENING)
+    assert not passed
+    assert "misses air_temp_fc_d1 (281.65 is outside -40 to 50)" in text
+
+    # Honest limit of this check: with a real temperature it passes. A calm day without sun
+    # is normal, so the numbers alone cannot show the m/s. That is why the downloads check
+    # the units (tests/test_open_meteo.py).
+    table.loc[evening, "air_temp_fc_d1"] = 8.5
+    assert check_fresh.check_issue_day(table, EVENING)[0]
+
+
+@pytest.mark.parametrize("feature", features.FEATURES)
+def test_every_feature_is_checked_against_its_limits(feature):
+    low, high = features.PLAUSIBLE_FEATURES[feature]
+    evening = pd.Timestamp("2026-11-25")
+    for value, expected in [(low, True), (high, True), (low - 0.1, False), (high + 0.1, False)]:
+        table = table_until("2026-11-25")
+        table.loc[evening, feature] = value
+        passed, _, text = check_fresh.check_issue_day(table, EVENING)
+        assert passed is expected, (feature, value, text)
+    assert f"misses {feature} (" in text
+    # An impossible value in another row changes nothing: only the row of D is used tonight.
+    table = table_until("2026-11-25")
+    table.loc[evening - pd.Timedelta(days=1), feature] = high + 0.1
+    assert check_fresh.check_issue_day(table, EVENING)[0]
+
+
+@pytest.mark.parametrize("column", [[True, True, True], [None, True, True]])
+def test_true_is_no_feature(monkeypatch, tmp_path, column):
+    # Python counts True as 1, so a damaged column of true and false was "on time", like an
+    # air temperature of 1 degC (review of 22.12.2026). The table goes through a real file
+    # and main(), as in the daily job. With an empty cell the column has another type.
+    table = table_until("2026-11-25").assign(air_temp_fc_d1=column)
+    with pytest.raises(SystemExit) as stop:
+        run_main(monkeypatch, tmp_path, table, "--service-day", "2026-11-25")
+    assert "misses air_temp_fc_d1 (True is outside -40 to 50)" in str(stop.value.code)
 
 
 def test_no_complete_day_means_no_issue_day():

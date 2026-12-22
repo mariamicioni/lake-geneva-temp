@@ -116,6 +116,8 @@ def newest_rows(table: pd.DataFrame) -> pd.DataFrame:
     # Why not train.model_rows(): it also needs the label, so it drops the newest two
     # days, exactly the days the live forecast is made for (found in the review of
     # 17.11.2026). G3 and G4 need no label: they compare the models' answers only.
+    # As in train.model_rows(), an impossible feature counts as missing.
+    table = features.without_impossible(table, features.PLAUSIBLE_FEATURES)
     complete = table[features.FEATURES].notna().all(axis=1)
     return table[complete].sort_index().tail(NEWEST_DAYS)
 

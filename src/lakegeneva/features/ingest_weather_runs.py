@@ -30,7 +30,7 @@ import time  # time.sleep() to wait before a retry
 import urllib.request  # sends the HTTP request to the API
 from pathlib import Path  # file paths that work on Windows and Linux
 
-from lakegeneva.common import raw_files, web  # a second run never replaces an earlier file; the request (or a saved answer)
+from lakegeneva.common import open_meteo, raw_files, web  # the units; a second run never replaces a file; the request
 from lakegeneva.common.location import LATITUDE, LONGITUDE  # the point in Geneva
 
 # --- Settings -----------------------------------------------------------------
@@ -82,10 +82,15 @@ def fetch(
             with web.open_url(request, timeout=120) as response:  # the web, or a saved answer (common/web.py)
                 # "hourly" holds a "time" list plus one list per column, all the same
                 # length: hourly["temperature_2m_previous_day2"][i] belongs to hourly["time"][i].
-                return json.load(response)["hourly"]
-        except (OSError, ValueError, KeyError) as error:
-            # OSError: network problem or timeout; ValueError: invalid JSON;
-            # KeyError: the answer has no "hourly" part.
+                # checked_hours: only exactly the hours asked for, in the expected units (MS3
+                # editorial point A3). Asked for: every hour from 00:00 of the first day to
+                # 23:00 of the last day, in UTC.
+                first, days = dt.datetime.combine(start, dt.time()), (end - start).days + 1
+                return open_meteo.checked_hours(json.load(response), first=first, count=24 * days, suffix=SUFFIX)
+        except (OSError, ValueError) as error:
+            # OSError: network problem or timeout; ValueError: invalid JSON, or not the
+            # hours that were asked for. Another unit is not in this list: it stops the
+            # script at once (open_meteo.WrongUnits).
             if attempt == 3:
                 raise  # third failure: give up and let the job fail visibly
             print(f"Attempt {attempt} failed ({error}), retrying in 60 s", flush=True)

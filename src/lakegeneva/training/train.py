@@ -60,6 +60,10 @@ MIN_TRAIN_ROWS = 90
 
 def model_rows(table: pd.DataFrame) -> pd.DataFrame:
     """The rows a model can learn from and be tested on: all ten features and a label."""
+    # An impossible feature counts as missing, so no model learns from it. features.py
+    # makes no such value, but this function must not trust the table: a stored one can be
+    # damaged or older than the limits (MS3 editorial point A3, review of 22.12.2026).
+    table = features.without_impossible(table, features.PLAUSIBLE_FEATURES)
     # The same rows for both models (also the water-only one), so the comparison is fair.
     complete = table[features.FEATURES + [features.LABEL]].notna().all(axis=1)
     return table[complete].sort_index()

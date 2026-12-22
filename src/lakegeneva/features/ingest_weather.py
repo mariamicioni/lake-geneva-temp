@@ -20,7 +20,7 @@ import time  # time.sleep() to wait before a retry
 import urllib.request  # sends the HTTP request to the API
 from pathlib import Path  # file paths that work on Windows and Linux
 
-from lakegeneva.common import raw_files, web  # a second run never replaces an earlier file; the request (or a saved answer)
+from lakegeneva.common import open_meteo, raw_files, web  # the units; a second run never replaces a file; the request
 from lakegeneva.common.location import LATITUDE, LONGITUDE  # the point in Geneva
 
 # --- Settings -----------------------------------------------------------------
@@ -32,19 +32,20 @@ API_URL = "https://api.open-meteo.com/v1/forecast"
 # wind_direction_10m: degrees the wind comes FROM (225 = south-west). Strong
 # south-westerly wind causes upwelling and sharp temperature drops at Geneva.
 VARIABLES = ["temperature_2m", "sunshine_duration", "wind_speed_10m", "wind_direction_10m"]
+# Today, tomorrow (the day we predict) and the day after.
+FORECAST_DAYS = 3
 # Polite identification: tells the API owner who is calling.
 USER_AGENT = "lake-geneva-temp (student project, github.com/mariamicioni/lake-geneva-temp)"
 
 
 def fetch() -> dict:
     # REST API: everything we want is in the URL.
-    # forecast_days=3: today, tomorrow (the day we predict) and the day after.
     # timezone=GMT: times in UTC, like all raw data (see ingest_weather_runs.py for
     # why not Europe/Zurich). Files before 27.10.2026 have "time_local" instead:
     # Swiss clock time with the offset that was valid at the download.
     url = (
         f"{API_URL}?latitude={LATITUDE}&longitude={LONGITUDE}"
-        f"&hourly={','.join(VARIABLES)}&forecast_days=3&timezone=GMT"
+        f"&hourly={','.join(VARIABLES)}&forecast_days={FORECAST_DAYS}&timezone=GMT"
     )
     # Try a few times in case the API is briefly unavailable.
     for attempt in range(1, 4):  # attempts 1, 2 and 3
@@ -53,10 +54,15 @@ def fetch() -> dict:
             with web.open_url(request, timeout=60) as response:  # the web, or a saved answer (common/web.py)
                 # "hourly" holds one list per variable, plus a "time" list, all the
                 # same length: hourly["temperature_2m"][i] belongs to hourly["time"][i].
-                return json.load(response)["hourly"]
-        except (OSError, ValueError, KeyError) as error:
-            # OSError: network problem or timeout; ValueError: invalid JSON;
-            # KeyError: the answer has no "hourly" part.
+                # checked_hours: only exactly the hours asked for, in the expected units (MS3
+                # editorial point A3). Asked for: whole days from today on, in UTC. If a new
+                # day starts just now, the second attempt is right.
+                today = dt.datetime.combine(dt.datetime.now(dt.UTC).date(), dt.time())
+                return open_meteo.checked_hours(json.load(response), first=today, count=24 * FORECAST_DAYS)
+        except (OSError, ValueError) as error:
+            # OSError: network problem or timeout; ValueError: invalid JSON, or not the
+            # hours that were asked for. Another unit is not in this list: it stops the
+            # script at once (open_meteo.WrongUnits).
             if attempt == 3:
                 raise  # third failure: give up and let the job fail visibly
             print(f"Attempt {attempt} failed ({error}), retrying in 60 s", flush=True)

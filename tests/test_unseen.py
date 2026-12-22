@@ -61,9 +61,10 @@ def test_a_day_twice_stops_the_score_also_if_the_copy_is_incomplete(lost):
         unseen.unseen_rows(pd.concat([table, copy]), "2026-12-20")
 
 
-def test_a_day_with_a_label_but_without_all_features_is_counted_not_scored():
+@pytest.mark.parametrize("value", [np.nan, 281.65])  # missing, or 8.5 degC in Kelvin
+def test_a_day_with_a_label_but_without_all_features_is_counted_not_scored(value):
     table = lake()
-    table.loc["2026-12-23", "air_temp_fc_d1"] = np.nan
+    table.loc["2026-12-23", "air_temp_fc_d1"] = value
 
     rows, missing, _ = unseen.unseen_rows(table, "2026-12-20")
 

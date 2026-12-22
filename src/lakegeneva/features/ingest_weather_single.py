@@ -33,7 +33,7 @@ import urllib.error  # HTTPError: the API answered with an error code
 import urllib.request  # sends the HTTP request to the API
 from pathlib import Path  # file paths that work on Windows and Linux
 
-from lakegeneva.common import raw_files, web  # a second run never replaces an earlier file; the request (or a saved answer)
+from lakegeneva.common import open_meteo, raw_files, web  # the units; a second run never replaces a file; the request
 from lakegeneva.common.location import LATITUDE, LONGITUDE  # the point in Geneva
 
 # --- Settings -----------------------------------------------------------------
@@ -65,7 +65,10 @@ def fetch_run(day: dt.date) -> dict | None:
             request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
             with web.open_url(request, timeout=60) as response:  # the web, or a saved answer (common/web.py)
                 # "hourly" holds a "time" list plus one list per variable, all the same length.
-                return json.load(response)["hourly"]
+                # checked_hours: only exactly the hours asked for, in the expected units (MS3
+                # editorial point A3). Asked for: 48 hours from the start of the run on.
+                first = dt.datetime.combine(day, dt.time(RUN_HOUR))
+                return open_meteo.checked_hours(json.load(response), first=first, count=FORECAST_HOURS)
         except urllib.error.HTTPError as error:
             # HTTP 400 "The requested model run is not available": a day missing in
             # the archive, or today's run before it is published. Not a problem of
@@ -76,9 +79,10 @@ def fetch_run(day: dt.date) -> dict | None:
                 raise  # another error code three times: let the job fail visibly
             print(f"Attempt {attempt} for {day} failed ({error}), retrying in 60 s", flush=True)
             time.sleep(60)
-        except (OSError, ValueError, KeyError) as error:
-            # OSError: network problem or timeout; ValueError: invalid JSON;
-            # KeyError: the answer has no "hourly" part.
+        except (OSError, ValueError) as error:
+            # OSError: network problem or timeout; ValueError: invalid JSON, or not the
+            # hours that were asked for. Another unit is not in this list: it stops the
+            # script at once (open_meteo.WrongUnits).
             if attempt == 3:
                 raise
             print(f"Attempt {attempt} for {day} failed ({error}), retrying in 60 s", flush=True)

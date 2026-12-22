@@ -216,10 +216,12 @@ def test_a_delayed_evening_publishes_nothing_and_yesterdays_file_does_not_count(
     assert not store.exists("2024-12-20.json")
 
 
-def test_a_missing_feature_in_the_row_of_the_evening_publishes_nothing(local_mlflow, tmp_path):
+@pytest.mark.parametrize("value", [np.nan, 281.65])
+def test_a_missing_or_impossible_feature_in_the_row_of_the_evening_publishes_nothing(local_mlflow, tmp_path, value):
     table = lake("2024-12-20")
     register(table, "policy")
-    table.loc["2024-12-20", "air_temp_fc_d1"] = np.nan  # the weather forecast of tomorrow is missing
+    # The weather forecast of tomorrow is missing, or in Kelvin (MS3 editorial point A3).
+    table.loc["2024-12-20", "air_temp_fc_d1"] = value
     store = predict.LocalStore(tmp_path)
 
     with pytest.raises(predict.ForecastError, match="misses air_temp_fc_d1"):

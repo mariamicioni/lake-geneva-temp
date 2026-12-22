@@ -14,6 +14,9 @@ def fake_rows(n_days: int, start: str = "2024-06-01", seed: int = 0) -> pd.DataF
     days = pd.date_range(start, periods=n_days, freq="D", name="date")
     table = pd.DataFrame(rng.normal(0, 1, (n_days, len(features.FEATURES))), index=days, columns=features.FEATURES)
     table["water_last"] = 15 + rng.normal(0, 2, n_days)
+    # Only possible values, like in the real table (features.PLAUSIBLE_FEATURES): these four
+    # are never negative. For the model the 10 changes nothing: it centres every column.
+    table[["water_mean_d0", "water_mean_3d", "sunshine_fc_d1", "wind_max_fc_d1"]] += 10
     # Tomorrow changes by half of the south-west wind of tomorrow, nothing else.
     table[features.LABEL] = table["water_last"] + 0.5 * table["wind_sw_fc_d1"]
     return table
@@ -203,6 +206,26 @@ def test_model_rows_need_all_features_and_a_label():
     # Only the third day is complete. The water-only model uses the same rows, so
     # both models are compared on exactly the same days.
     assert list(train.model_rows(rows).index) == [rows.index[2]]
+
+
+@pytest.mark.parametrize("feature", features.FEATURES)
+def test_model_rows_leave_out_a_day_with_an_impossible_value(feature, capsys):
+    # A stored table can be damaged, e.g. a temperature in Kelvin on an old day. The evening
+    # check only looks at the newest row, so the training has to look itself (MS3 editorial
+    # point A3, review of 22.12.2026).
+    rows = fake_rows(3)
+    low, high = features.PLAUSIBLE_FEATURES[feature]
+    rows.loc[rows.index[0], feature] = high + 1
+    rows.loc[rows.index[1], feature] = low - 1
+    before = rows.copy()
+
+    assert list(train.model_rows(rows).index) == [rows.index[2]]
+    # The log says what happened, and the given table still has all its values.
+    assert f"2 values of {feature} outside" in capsys.readouterr().out
+    pd.testing.assert_frame_equal(rows, before)
+
+    # True is not the number 1: a damaged column of true and false gives no rows at all.
+    assert train.model_rows(rows.assign(**{feature: True})).empty
 
 
 def test_evaluate_compares_with_persistence_in_each_window():

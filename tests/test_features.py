@@ -163,26 +163,30 @@ def test_load_water_does_not_lose_a_value_when_the_newer_file_has_a_gap(tmp_path
 
 
 def test_load_water_ignores_impossible_values(tmp_path, capsys):
-    # Three times: a broken temperature, a broken flow, and a real negative flow.
+    # Four times: a broken temperature, a broken flow, a real negative flow, and two values
+    # that are no numbers (the water download saves what BAFU sends).
     (tmp_path / "water_2606_fetched_2026-10-02.csv").write_text(
         "time_utc,water_temp_c,flow_m3s\n"
         "2026-10-01T10:00:00+00:00,99.0,200.0\n"
         "2026-10-01T10:10:00+00:00,18.4,9999.0\n"
         "2026-10-01T10:20:00+00:00,18.3,-14.9\n"
+        "2026-10-01T10:30:00+00:00,broken,True\n"
     )
 
     readings = features.load_water(tmp_path)
 
     # The impossible values are empty; the other column of the same row stays.
     assert pd.isna(readings["water_temp_c"].iloc[0])
+    assert readings["water_temp_c"].iloc[1:3].tolist() == [18.4, 18.3]
+    assert readings.iloc[3][["water_temp_c", "flow_m3s"]].isna().all()
     assert readings["flow_m3s"].iloc[0] == 200.0
     assert pd.isna(readings["flow_m3s"].iloc[1])
     # A slightly negative flow exists in the real BAFU data, so it must stay.
     assert readings["flow_m3s"].iloc[2] == -14.9
     # The log says what happened.
     output = capsys.readouterr().out
-    assert "1 values of water_temp_c" in output
-    assert "1 values of flow_m3s" in output
+    assert "2 values of water_temp_c" in output
+    assert "2 values of flow_m3s" in output
 
 
 def test_a_wrong_value_in_a_newer_file_does_not_replace_a_good_value(tmp_path):
@@ -275,10 +279,12 @@ def test_single_runs_newest_download_wins_but_keeps_values(tmp_path):
 
 def test_single_runs_use_the_run_of_the_same_day_never_the_next(tmp_path):
     # Three runs with different temperatures. At 18:00 on 15.01 only the runs of 14.01
-    # and 15.01 exist; the run of 16.01 starts the next morning.
+    # and 15.01 exist; the run of 16.01 starts the next morning. Its 30 °C must be a
+    # possible value: 99 would be removed by the limits, and then this test could not see
+    # that the wrong run was used.
     write_run(tmp_path, "2025-01-14", temperature=5.0)
     write_run(tmp_path, "2025-01-15", temperature=10.0)
-    write_run(tmp_path, "2025-01-16", temperature=99.0)
+    write_run(tmp_path, "2025-01-16", temperature=30.0)
 
     table = features.single_run_weather_features(features.load_single_runs(tmp_path))
 
@@ -381,15 +387,18 @@ def test_load_weather_keeps_the_newest_download_and_ignores_the_snapshots(tmp_pa
     (tmp_path / "weather_geneva_prev2_2026-09-25_to_2026-10-03.csv").write_text(
         header + "2026-10-02T19:00:00+00:00,2026-10-02T10:00,15.5,3600,10,225\n"
     )
-    # A snapshot of the newest forecast (downloaded after 18:00): it must not be read.
+    # A snapshot of the newest forecast (downloaded after 18:00): it must not be read. A
+    # possible value (30 °C), the newest download and the same column name on purpose: so
+    # only the name of the file keeps it out. (With another column name and 99 °C, as
+    # before, this test would have passed even if the snapshot had been read.)
     (tmp_path / "weather_geneva_fetched_2026-10-02.csv").write_text(
-        "fetched_at_utc,time_utc,temperature_2m\n2026-10-02T19:00:00+00:00,2026-10-02T10:00,99.0\n"
+        "fetched_at_utc,time_utc,temperature_2m_previous_day2\n2026-10-02T20:00:00+00:00,2026-10-02T10:00,30.0\n"
     )
 
     hours = features.load_weather(tmp_path)
 
     # One hour, from the newer download (02.10), although its file comes first in
-    # name order; the 99 °C of the snapshot is not there.
+    # name order; the 30 °C of the snapshot is not there.
     assert list(hours[features.TEMPERATURE]) == [15.5]
     # 10:00 UTC is 12:00 on the Swiss clock (summer time until 25.10.2026).
     assert hours["time_local"].iloc[0] == pd.Timestamp("2026-10-02 12:00", tz="Europe/Zurich")
@@ -455,6 +464,226 @@ def test_load_weather_undoes_the_open_meteo_shift_of_old_files(tmp_path):
     assert hours["time_utc"].iloc[0] == pd.Timestamp("2025-07-01 11:00", tz="UTC")
     # ... which is 13:00 on the Swiss clock in summer (UTC+2), not 12:00.
     assert hours["time_local"].iloc[0] == pd.Timestamp("2025-07-01 13:00", tz="Europe/Zurich")
+
+
+# --- The limits of the weather (MS3 editorial point A3) ------------------------------------
+
+
+def write_forecast(folder: Path, name: str, hours: pd.DataFrame) -> None:
+    """Saves fake hours like a real file of the 48-hour-old forecast (the UTC time only)."""
+    hours.drop(columns="time_local").to_csv(folder / f"weather_geneva_prev2_{name}.csv", index=False)
+
+
+@pytest.mark.parametrize(
+    ("column", "wrong"),
+    [
+        (features.TEMPERATURE, 281.65),  # 8.5 °C in Kelvin
+        (features.TEMPERATURE, -41.0),
+        (features.SUNSHINE, 3601.0),  # more than an hour of sun in an hour
+        (features.SUNSHINE, -1.0),
+        (features.WIND_SPEED, 201.0),
+        (features.WIND_SPEED, -1.0),
+        (features.WIND_DIRECTION, 361.0),
+        (features.WIND_DIRECTION, -1.0),
+        # A text: pandas then reads the whole column as text. The table must not stop, and
+        # the good values of the column must stay (review of 22.12.2026).
+        (features.TEMPERATURE, "broken"),
+        (features.WIND_SPEED, True),
+    ],
+)
+def test_load_weather_ignores_impossible_values(tmp_path, capsys, column, wrong):
+    # astype(object): a column that can hold a text next to the numbers.
+    hours = forecast_hours("2026-10-10").astype({column: object})
+    hours.loc[5, column] = wrong
+    write_forecast(tmp_path, "2026-10-10_to_2026-10-10", hours)
+
+    loaded = features.load_weather(tmp_path)
+
+    # Exactly this one cell is empty; the other values of the same hour stay.
+    empty = loaded[[features.TEMPERATURE, features.SUNSHINE, features.WIND_SPEED, features.WIND_DIRECTION]].isna()
+    assert empty.loc[5, column] and empty.to_numpy().sum() == 1
+    # The log of the job says what happened.
+    assert f"1 values of {column} outside" in capsys.readouterr().out
+
+
+def test_a_wrong_weather_value_in_a_newer_download_does_not_replace_a_good_value(tmp_path):
+    older, newer = forecast_hours("2026-10-10"), forecast_hours("2026-10-10", temperature=283.15, speed=12.0)
+    newer["fetched_at_utc"] = pd.Timestamp("2026-10-28 19:00", tz="UTC")
+    write_forecast(tmp_path, "2026-10-09_to_2026-10-10", older)
+    write_forecast(tmp_path, "2026-10-10_to_2026-10-11", newer)
+
+    hours = features.load_weather(tmp_path)
+
+    # The temperature in Kelvin is ignored before the files are merged, so the older one
+    # stays. The wind of the newer download is a possible value, so it is used.
+    assert (hours[features.TEMPERATURE] == 10.0).all()
+    assert (hours[features.WIND_SPEED] == 12.0).all()
+
+
+def test_the_limits_themselves_and_a_day_without_sun_are_real_values(tmp_path, capsys):
+    # The first and the last allowed value of each column, in two hours of the same day.
+    hours = forecast_hours("2026-12-20", sunshine=0.0)
+    for column, (low, high) in features.PLAUSIBLE_WEATHER.items():
+        hours.loc[0, column], hours.loc[1, column] = low, high
+    write_forecast(tmp_path, "2026-12-20_to_2026-12-20", hours)
+    loaded = features.load_weather(tmp_path)
+    assert loaded.notna().all().all()
+
+    # Today and tomorrow without any sun and without any wind: a foggy day in December.
+    foggy = pd.concat([forecast_hours(day, sunshine=0.0, speed=0.0) for day in ("2026-12-21", "2026-12-22")])
+    row = features.weather_features(foggy.reset_index(drop=True)).loc[pd.Timestamp("2026-12-21")]
+    assert row["sunshine_fc_d1"] == 0.0 and row["wind_max_fc_d1"] == 0.0 and row.notna().all()
+    # Nothing was ignored.
+    assert "Warning" not in capsys.readouterr().out
+
+
+def test_a_day_in_kelvin_gives_no_weather_features(tmp_path):
+    # Tomorrow is in Kelvin in every hour: fewer than 20 usable hours, so no feature for it.
+    days = pd.concat([forecast_hours("2026-10-10"), forecast_hours("2026-10-11", temperature=283.15)], ignore_index=True)
+    write_forecast(tmp_path, "2026-10-10_to_2026-10-11", days)
+
+    row = features.weather_features(features.load_weather(tmp_path)).loc[pd.Timestamp("2026-10-10")]
+
+    assert row[["air_temp_fc_d1", "sunshine_fc_d1", "wind_max_fc_d1", "wind_sw_fc_d1"]].isna().all()
+    assert row["wind_sw_fc_d0"] == pytest.approx(10.0)  # today is fine
+
+
+def test_single_runs_ignore_impossible_values_too(tmp_path, capsys):
+    write_run(tmp_path, "2025-01-15", temperature=10.0, name="weather_geneva_single06_a.csv",
+              fetched="2026-11-01T13:00:00+00:00")
+    write_run(tmp_path, "2025-01-15", temperature=283.15, name="weather_geneva_single06_b.csv",
+              fetched="2026-11-02T13:00:00+00:00")
+
+    runs = features.load_single_runs(tmp_path)
+
+    # The newer download is in Kelvin: ignored, the good values of the older one stay.
+    assert (runs[features.TEMPERATURE] == 10.0).all()
+    assert f"48 values of {features.TEMPERATURE} outside" in capsys.readouterr().out
+
+
+def test_without_impossible_empties_only_the_wrong_cells_and_leaves_the_given_table_alone():
+    given = pd.DataFrame({"a": [-1.0, 0.0, 5.0, 10.0, 11.0, np.nan], "b": [99.0] * 6})
+    before = given.copy()
+
+    result = features.without_impossible(given, {"a": (0, 10)})
+
+    # The two limits themselves stay, and column b has no limits here.
+    assert result["a"].isna().tolist() == [True, False, False, False, True, True]
+    assert result["a"].tolist()[1:4] == [0.0, 5.0, 10.0] and (result["b"] == 99.0).all()
+    # The table that was given still has all its values.
+    pd.testing.assert_frame_equal(given, before)
+
+
+@pytest.mark.parametrize(
+    ("values", "left"),
+    [
+        ([True, False, True], [None, None, None]),  # a column of true and false only
+        ([True, 5.0, None], [None, 5.0, None]),  # mixed with a real value and an empty cell
+        ([np.True_, None, np.False_], [None, None, None]),  # the true and false of numpy
+        (["broken", "8.5", None], [None, 8.5, None]),  # a text column: its numbers stay
+        (["True", 5.0, "inf"], [None, 5.0, None]),  # texts next to a real value
+        ([np.inf, -np.inf, 5.0], [None, None, 5.0]),
+    ],
+)
+def test_what_is_no_number_is_ignored(values, left, capsys):
+    # Python counts True as 1 and False as 0. Both are inside the limits of a temperature, so
+    # a damaged column became 1 degC everywhere. And one text in one old file stopped the
+    # whole table (reviews of 22.12.2026).
+    wrong = sum(value is not None for value in values) - sum(value is not None for value in left)
+
+    result = features.without_impossible(pd.DataFrame({"a": values}), {"a": (-40, 50)})
+
+    pd.testing.assert_series_equal(result["a"], pd.Series(left, name="a", dtype=float))
+    assert f"{wrong} values of a outside" in capsys.readouterr().out
+
+
+def test_a_table_without_rows_has_nothing_impossible(capsys):
+    for kind in (float, object, str, bool):
+        assert features.without_impossible(pd.DataFrame({"a": []}, dtype=kind), {"a": (0, 10)}).empty
+    assert capsys.readouterr().out == ""
+
+
+def test_true_in_a_damaged_file_gives_no_weather_features(tmp_path):
+    hours = pd.concat([forecast_hours("2026-10-10"), forecast_hours("2026-10-11")], ignore_index=True)
+    write_forecast(tmp_path, "2026-10-10_to_2026-10-11", hours.assign(**{features.TEMPERATURE: True}))
+
+    row = features.weather_features(features.load_weather(tmp_path)).loc[pd.Timestamp("2026-10-10")]
+
+    # Before: an air temperature of 1.0 degC. Now both days have no usable hour, like a day
+    # in Kelvin, so there are no weather features.
+    assert row[features.WEATHER_FEATURES].isna().all()
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_column_of_only_true_or_false_in_a_newer_file_is_ignored(tmp_path, capsys, value):
+    # Under the numbers of an older file, pandas turned such a column into 1.0 and 0.0
+    # without a word, and both are possible values (review of 22.12.2026). Now the values of
+    # the older file stay, in all three kinds of raw files.
+    later = "2026-12-01T13:00:00+00:00"
+    for name, temperature in (("water_2606_10min_a.csv", 18.5), ("water_2606_fetched_b.csv", value)):
+        (tmp_path / name).write_text(f"time_utc,water_temp_c,flow_m3s\n2026-10-01T10:00:00+00:00,{temperature},200.0\n")
+    older, newer = forecast_hours("2026-10-10"), forecast_hours("2026-10-10", temperature=value)
+    newer["fetched_at_utc"] = pd.Timestamp(later)
+    write_forecast(tmp_path, "2026-10-09_to_2026-10-10", older)
+    write_forecast(tmp_path, "2026-10-10_to_2026-10-11", newer)
+    write_run(tmp_path, "2025-01-15", name="weather_geneva_single06_a.csv")
+    write_run(tmp_path, "2025-01-15", name="weather_geneva_single06_b.csv", temperature=value, fetched=later)
+
+    assert features.load_water(tmp_path)["water_temp_c"].tolist() == [18.5]
+    assert features.load_weather(tmp_path)[features.TEMPERATURE].tolist() == [10.0] * 24
+    assert features.load_single_runs(tmp_path)[features.TEMPERATURE].tolist() == [10.0] * 48
+
+    # The log says how many values were ignored in each kind of file.
+    ignored = [line.split()[1] for line in capsys.readouterr().out.splitlines() if line.startswith("Warning")]
+    assert ignored == ["1", "24", "48"]
+
+
+def test_every_feature_has_limits():
+    # A new feature without limits would never be checked, so this test asks for them.
+    assert list(features.PLAUSIBLE_FEATURES) == features.FEATURES
+    assert all(low < high for low, high in features.PLAUSIBLE_FEATURES.values())
+
+
+def test_a_feature_outside_its_limits_is_missing_in_the_table(tmp_path, capsys):
+    # Sun in all 24 hours of 29.03, also at night. Each hour alone is a possible value,
+    # but the day has more sun than the longest day in Geneva.
+    (tmp_path / "water_2606_sample.csv").write_text((FIXTURES / "water_2606_sample.csv").read_text())
+    hours = pd.concat(
+        [forecast_hours(f"2026-03-{d}", sunshine=3600.0 if d == 29 else 1800.0) for d in range(27, 32)], ignore_index=True
+    )
+    write_forecast(tmp_path, "2026-03-27_to_2026-03-31", hours)
+
+    table = features.feature_table(tmp_path)
+
+    # The row of 28.03 forecasts 29.03: its sunshine is empty, everything else stays.
+    assert pd.isna(table.loc[pd.Timestamp("2026-03-28"), "sunshine_fc_d1"])
+    assert table[features.WEATHER_FEATURES].isna().to_numpy().sum() == 1
+    assert "1 values of sunshine_fc_d1 outside 0 to 16" in capsys.readouterr().out
+
+
+def test_hours_that_come_straight_from_the_api_have_the_same_limits():
+    # The point on the lake (experiments.py) gives its hours to weather_features() without
+    # load_weather(), so the limits must be in weather_features() too (review of 22.12.2026).
+    today, tomorrow = forecast_hours("2026-06-20"), forecast_hours("2026-06-21", sunshine=3600.0)
+    tomorrow.loc[5, features.WIND_SPEED] = 999.0
+
+    row = features.weather_features(pd.concat([today, tomorrow], ignore_index=True)).loc[pd.Timestamp("2026-06-20")]
+
+    # The impossible hour is ignored, so the strongest wind is that of the other hours.
+    assert row["wind_max_fc_d1"] == 10.0
+    # 24 hours of sun: every hour alone is a possible value, the whole day is not.
+    assert pd.isna(row["sunshine_fc_d1"])
+    assert row["air_temp_fc_d1"] == 10.0
+
+
+def test_a_whole_day_of_the_06_utc_runs_has_the_same_limits(tmp_path):
+    write_run(tmp_path, "2025-01-15")
+    [path] = tmp_path.glob("*.csv")
+    pd.read_csv(path).assign(sunshine_duration=3600.0).to_csv(path, index=False)  # sun in every hour
+
+    row = features.single_run_weather_features(features.load_single_runs(tmp_path)).loc[pd.Timestamp("2025-01-15")]
+
+    assert pd.isna(row["sunshine_fc_d1"]) and row["air_temp_fc_d1"] == 10.0
 
 
 def test_the_issue_day_is_the_newest_day_with_complete_readings_before_18():

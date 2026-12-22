@@ -57,6 +57,13 @@ TEMPERATURE = "temperature_2m_previous_day2"  # air temperature 2 m above ground
 SUNSHINE = "sunshine_duration_previous_day2"  # seconds of sunshine in the hour (0-3600)
 WIND_SPEED = "wind_speed_10m_previous_day2"  # wind speed 10 m above ground (km/h)
 WIND_DIRECTION = "wind_direction_10m_previous_day2"  # degrees the wind comes FROM
+# The same rule as for the water: an hour with a value outside these limits cannot be
+# real, so the value counts as missing (MS3 editorial point A3). Checked on 22.12.2026 on
+# all raw files: -10.1 to 37.7 °C, 0 to 3600 s, 0 to 39 km/h and 1 to 360 degrees, so no
+# real value is touched. A temperature in Kelvin is always above 230. What the limits
+# cannot see: a wind in m/s (it looks like a calm day), so the downloads check the units
+# (open_meteo.py), and a wrong 0 s of sunshine (a day without sun is normal).
+PLAUSIBLE_WEATHER = {TEMPERATURE: (-40, 50), SUNSHINE: (0, 3600), WIND_SPEED: (0, 200), WIND_DIRECTION: (0, 360)}
 # Wind from the south-west (225°) pushes the warm surface water towards the
 # north-east end of the lake, and cold deep water comes up at Geneva (upwelling,
 # Eawag; review point A3). Checked on 27.10.2026: from April to September the
@@ -71,6 +78,59 @@ MIN_HOURS_FC = 20
 WEATHER_FEATURES = ["air_temp_fc_d1", "sunshine_fc_d1", "wind_max_fc_d1", "wind_sw_fc_d0", "wind_sw_fc_d1"]
 # All features of the model, in the order of the table.
 FEATURES = WATER_FEATURES + WEATHER_FEATURES
+# The limits of the finished features. They follow from the limits above: a mean stays
+# inside the limits of its values, and the trend is a difference of two temperatures. The
+# south-west wind is negative when the wind comes from the north-east. The sunshine is in
+# hours here, and the longest day in Geneva has less than 16. weather_features() uses them
+# when it makes the features. Whoever reads a finished table checks all ten once more:
+# check_fresh.py the row that the forecast is made from, train.py and gate.py their rows.
+PLAUSIBLE_FEATURES = {
+    "water_mean_d0": (0, 35),
+    "water_last": (0, 35),
+    "water_mean_3d": (0, 35),
+    "water_trend_3d": (-35, 35),
+    "flow_mean_d0": (-50, 1500),
+    "air_temp_fc_d1": (-40, 50),
+    "sunshine_fc_d1": (0, 16),
+    "wind_max_fc_d1": (0, 200),
+    "wind_sw_fc_d0": (-200, 200),
+    "wind_sw_fc_d1": (-200, 200),
+}
+
+
+def without_impossible(table: pd.DataFrame, limits: dict[str, tuple[float, float]]) -> pd.DataFrame:
+    """The same table, with an empty cell for every value that is no number between the limits of its column."""
+    table = table.copy()  # the caller's table stays as it is
+    for column, (low, high) in limits.items():
+        # A damaged file can also hold something that is no number (reviews of 22.12.2026):
+        # - true or false: Python counts them as 1 and 0, and that can be inside the limits.
+        # - a text: errors="coerce" gives an empty cell for it. Without that, one text in one
+        #   old file would stop the whole table.
+        true_or_false = table[column].map(pd.api.types.is_bool)
+        numbers = pd.to_numeric(table[column].mask(true_or_false), errors="coerce").astype(float)
+        # between() is true for the limits themselves, and false for an empty cell.
+        possible = numbers.between(low, high)
+        # An empty cell was no wrong value, so it does not count here.
+        ignored = int((table[column].notna() & ~possible).sum())
+        if ignored:
+            # Printed, so that it shows up in the log of the daily job.
+            print(f"Warning: {ignored} values of {column} outside {low} to {high} are ignored")
+        table[column] = numbers.where(possible)
+    return table
+
+
+def read_files(paths: list[Path]) -> pd.DataFrame:
+    """All rows of these raw files in one table, in the order of the files."""
+    tables = []
+    for path in paths:
+        table = pd.read_csv(path)
+        # In a damaged file a whole column can be true or false. Under the numbers of the
+        # files before it, pandas would turn that column into 1.0 and 0.0 without a word,
+        # and no limit could find it (review of 22.12.2026). As "object" the values stay
+        # true and false, and without_impossible() removes them.
+        only_true_or_false = table.select_dtypes("bool").columns
+        tables.append(table.astype(dict.fromkeys(only_true_or_false, object)))
+    return pd.concat(tables, ignore_index=True)
 
 
 def load_water(raw_dir: Path | str = "data/raw") -> pd.DataFrame:
@@ -83,18 +143,13 @@ def load_water(raw_dir: Path | str = "data/raw") -> pd.DataFrame:
     if not paths:
         raise FileNotFoundError(f"No water files (water_2606_*.csv) in {raw_dir}")
     # Read every file and stack them into one table.
-    readings = pd.concat([pd.read_csv(path) for path in paths], ignore_index=True)
+    readings = read_files(paths)
     # Text -> real time stamps. utc=True: the times in the raw files are UTC.
     readings["time_utc"] = pd.to_datetime(readings["time_utc"], utc=True, format="ISO8601")
     # Impossible values become empty cells, before the files are merged: last() below
     # skips empty cells, so a wrong value in a newer file cannot replace a good value
     # of an older file. A day with too many empty cells fails the completeness rules.
-    for column, (low, high) in PLAUSIBLE_WATER.items():
-        impossible = readings[column].notna() & ~readings[column].between(low, high)
-        if impossible.any():
-            # Printed, so that it shows up in the log of the daily job.
-            print(f"Warning: {int(impossible.sum())} values of {column} outside {low} to {high} are ignored")
-            readings[column] = readings[column].where(~impossible)
+    readings = without_impossible(readings, PLAUSIBLE_WATER)
     # The same reading can be in several files. For each time and each column, last()
     # takes the value from the file that comes last in name order, i.e. the newest
     # daily download, and it skips empty cells. So a newer file with a gap cannot delete
@@ -192,7 +247,7 @@ def load_weather(raw_dir: Path | str = "data/raw") -> pd.DataFrame:
     paths = sorted(Path(raw_dir).glob("weather_geneva_prev2_*.csv"))
     if not paths:
         raise FileNotFoundError(f"No forecast files (weather_geneva_prev2_*.csv) in {raw_dir}")
-    hours = pd.concat([pd.read_csv(path) for path in paths], ignore_index=True)
+    hours = read_files(paths)
     hours["fetched_at_utc"] = pd.to_datetime(hours["fetched_at_utc"], utc=True)
     # Two file formats. Since 27.10.2026 the files hold UTC times (time_utc). The
     # first files hold time_local: for those, Open-Meteo shifted ALL hours by the UTC
@@ -211,6 +266,9 @@ def load_weather(raw_dir: Path | str = "data/raw") -> pd.DataFrame:
         shifted_back = (pd.to_datetime(hours["time_local"]) - offset).dt.tz_localize("UTC")
         time_utc = time_utc.where(~old, shifted_back)
     hours["time_utc"] = time_utc
+    # Impossible values become empty cells before the files are merged, as in load_water:
+    # a wrong value in a newer download cannot replace a good value of an older one.
+    hours = without_impossible(hours, PLAUSIBLE_WEATHER)
     # The same hour can be in several files (the daily runs overlap). Sort by download
     # time, so that for each hour and each column last() takes the value of the newest
     # download. last() skips empty cells, so a newer download with a gap cannot delete
@@ -227,6 +285,11 @@ def load_weather(raw_dir: Path | str = "data/raw") -> pd.DataFrame:
 
 def weather_features(hours: pd.DataFrame) -> pd.DataFrame:
     """Daily table: one row per issue day D with the forecast for tomorrow (and today's wind)."""
+    # Impossible values count as missing. load_weather() and load_single_runs() did this
+    # already, before they merged the downloads. The point on the lake in experiments.py
+    # comes straight from the API, so the rule is here too, in the definition that all
+    # three share (review of 22.12.2026).
+    hours = without_impossible(hours, PLAUSIBLE_WEATHER)
     # The Swiss day each forecast hour belongs to, as a plain date (like in
     # water_features: drop the time zone but keep the Swiss clock time, then 00:00).
     day = hours["time_local"].dt.tz_localize(None).dt.normalize()
@@ -277,7 +340,10 @@ def weather_features(hours: pd.DataFrame) -> pd.DataFrame:
     # known at 18:00 (see ingest_weather_runs.py).
     table["wind_sw_fc_d0"] = per_day["wind_sw"]
     table["wind_sw_fc_d1"] = per_day["wind_sw"].shift(-1)
-    return table[WEATHER_FEATURES]
+    # A finished feature outside its limits counts as missing too, e.g. more hours of sun
+    # than the longest day has (every hour alone can still be possible). Training skips
+    # such a day, and the evening makes no forecast from it.
+    return without_impossible(table, {feature: PLAUSIBLE_FEATURES[feature] for feature in WEATHER_FEATURES})[WEATHER_FEATURES]
 
 
 def load_single_runs(raw_dir: Path | str = "data/raw") -> pd.DataFrame:
@@ -287,7 +353,7 @@ def load_single_runs(raw_dir: Path | str = "data/raw") -> pd.DataFrame:
     paths = sorted(Path(raw_dir).glob("weather_geneva_single06_*.csv"))
     if not paths:
         raise FileNotFoundError(f"No single-run files (weather_geneva_single06_*.csv) in {raw_dir}")
-    hours = pd.concat([pd.read_csv(path) for path in paths], ignore_index=True)
+    hours = read_files(paths)
     for column in ("fetched_at_utc", "run_utc", "time_utc"):
         hours[column] = pd.to_datetime(hours[column], utc=True)
     # The same names as the 48-hour-old forecast, so weather_features() can use them.
@@ -299,6 +365,8 @@ def load_single_runs(raw_dir: Path | str = "data/raw") -> pd.DataFrame:
             "wind_direction_10m": WIND_DIRECTION,
         }
     )
+    # The same limits as for the 48-hour-old forecast, also before the files are merged.
+    hours = without_impossible(hours, PLAUSIBLE_WEATHER)
     # The daily downloads overlap: for each run, hour and column the newest download
     # wins, and an empty cell never replaces a value (the same rule as in load_weather).
     hours = hours.sort_values("fetched_at_utc")

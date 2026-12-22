@@ -9,7 +9,7 @@ One real answer of each API that the daily feature pipeline calls, recorded on 2
 | `api.open-meteo.com_v1_forecast.json` | Open-Meteo Forecast API, Geneva | the newest forecast (audit copy) |
 | `single-runs-api.open-meteo.com_v1_forecast.json` | Open-Meteo Single Runs API, Geneva | one 06:00 UTC run of ECMWF IFS |
 
-The file name is the host and path of the request; the query (dates, point) is left out, so every request to the same API gets the same answer. The scripts ask for one 06:00 UTC run per day, so in replay all 7 runs are the same run: fine for a check that the image works, not for numbers. Public data, no key, nothing personal.
+The file name is the host and path of the request; the query (dates, point) is left out, so every request to the same API gets the same answer. The scripts ask for one 06:00 UTC run per day, so in replay all 7 runs are the same run: fine for a check that the image works, not for numbers. The check of the weather answers (`src/lakegeneva/common/open_meteo.py`) knows this: in replay the day may differ from the request, but the clock times and the number of hours must be right. Public data, no key, nothing personal.
 
 To record them again (for example after an API changed its format): run the daily pipeline once in a temporary folder, save the first answer of each API under `web.answer_name(url)`, and copy the files here.
 

@@ -364,11 +364,13 @@ def test_g5_needs_the_row_of_the_issue_day_and_a_fresh_label():
     # Four days later without a new row: D is 4 days before S: no.
     passed, text = gate.check_fresh_data(friday, table, monday + dt.timedelta(days=4))
     assert not passed and "4 days before" in text
-    # The row of D misses a forecast (the old age rule would have taken Saturday's row): no.
-    broken = table.copy()
-    broken.loc[pd.Timestamp("2026-11-15"), "air_temp_fc_d1"] = np.nan
-    passed, text = gate.check_fresh_data(friday, broken, monday)
-    assert not passed and "misses air_temp_fc_d1" in text
+    # The row of D misses a forecast (the old age rule would have taken Saturday's row), or
+    # has an impossible one (Kelvin, MS3 editorial point A3): no.
+    for value in (np.nan, 281.65):
+        broken = table.copy()
+        broken.loc[pd.Timestamp("2026-11-15"), "air_temp_fc_d1"] = value
+        passed, text = gate.check_fresh_data(friday, broken, monday)
+        assert not passed and "misses air_temp_fc_d1" in text
     # No row with a label at all: no.
     assert not gate.check_fresh_data(pd.NaT, table, monday)[0]
 
@@ -404,14 +406,15 @@ def test_the_newest_rows_keep_the_days_without_a_label():
     table = fake_rows(20)
     table.iloc[-2:, table.columns.get_loc(features.LABEL)] = np.nan  # tomorrow is not over yet
     table.iloc[-5, table.columns.get_loc("air_temp_fc_d1")] = np.nan  # one forecast missing
+    table.iloc[-4, table.columns.get_loc("air_temp_fc_d1")] = 281.65  # 8.5 degC in Kelvin: impossible
 
     newest = gate.newest_rows(table)
 
     # The two days without a label are in (they are the days of the live forecast) ...
     assert newest.index[-1] == table.index[-1]
     assert newest[features.LABEL].isna().sum() == 2
-    # ... the day without all features is not, and there are NEWEST_DAYS rows.
-    assert table.index[-5] not in newest.index
+    # ... the two days without all features are not, and there are NEWEST_DAYS rows.
+    assert table.index[-5] not in newest.index and table.index[-4] not in newest.index
     assert len(newest) == gate.NEWEST_DAYS
 
 

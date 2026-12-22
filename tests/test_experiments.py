@@ -322,6 +322,10 @@ def test_the_lake_forecast_is_turned_into_the_same_weather_features(monkeypatch)
     answer = {"time": hours.strftime("%Y-%m-%dT%H:%M").tolist()}
     for column, value in ((features.TEMPERATURE, 4.0), (features.SUNSHINE, 1800.0), (features.WIND_SPEED, 10.0), (features.WIND_DIRECTION, 225.0)):
         answer[column] = [value] * 48
+    # Two impossible hours: 4 degC in Kelvin, and 999 km/h. The numbers below are the same
+    # as without them, so they are ignored at the lake point too (MS3 editorial point A3).
+    answer[features.TEMPERATURE][30] = 277.15
+    answer[features.WIND_SPEED][3] = 999.0
     asked = []
 
     def fake_fetch(start, end, latitude, longitude, cell_selection=None):

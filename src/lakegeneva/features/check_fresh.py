@@ -9,7 +9,8 @@ issue day D for S is the newest day up to S whose readings before 18:00 are comp
   the job ran, so the inputs for the forecast of S+1 are missing. The step stays green,
   but shows a warning in the summary of the run.
 - No D, D older than the day before S, or a feature missing in the row of D: the job
-  turns red and GitHub sends an email.
+  turns red and GitHub sends an email. A value outside the limits of its feature counts
+  as missing (features.PLAUSIBLE_FEATURES, MS3 editorial point A3).
 
     python -m lakegeneva.features.check_fresh                            # S from the clock
     python -m lakegeneva.features.check_fresh --service-day 2026-11-25   # S given
@@ -42,8 +43,8 @@ import argparse  # reads the command-line options --table and --service-day
 import datetime as dt  # the clock and the dates
 import os  # os.environ: is this a run on GitHub?
 
-import numpy as np  # np.isfinite: a feature that is a real number
-import pandas as pd  # the type of the table (feature_store.py reads it)
+import numpy as np  # np.isinf: an infinite count of readings
+import pandas as pd  # the type of the table (feature_store.py reads it); pd.isna: an empty value
 
 from lakegeneva.common import feature_store, features  # the features and the issue day; the read path
 
@@ -122,10 +123,21 @@ def check_issue_day(table: pd.DataFrame, service: dt.date) -> tuple[bool, bool, 
             f"{service:%d.%m.%Y} (allowed: {MAX_DELAY_DAYS})"
         )
     # The row of D itself must have every feature, also the weather of the forecast.
-    # The old age rule passed when this row missed a feature but an older row was
-    # complete. np.isfinite: no missing value (NaN) and no infinity.
-    values = table.loc[day, features.FEATURES].to_numpy(dtype=float)
-    missing = [column for column, value in zip(features.FEATURES, values, strict=True) if not np.isfinite(value)]
+    # The old age rule passed when this row missed a feature but an older row was complete.
+    # An impossible value counts as missing. The table should have none, but this check must
+    # not trust it: a review of MS3 put a temperature in Kelvin into a finished table, and
+    # the check still said "on time" (point A3). The forecast (predict.py) and the gate of
+    # the training (G5) use this check too.
+    row = table.loc[[day], features.FEATURES]
+    # One rule for all: what is impossible (outside the limits, infinite, a text, true or
+    # false) is decided in features.py, also for the training.
+    possible = features.without_impossible(row, features.PLAUSIBLE_FEATURES)
+    missing = []
+    for feature, (low, high) in features.PLAUSIBLE_FEATURES.items():
+        if pd.isna(possible.at[day, feature]):
+            # The message names an impossible value; an empty one is only missing.
+            value = row.at[day, feature]
+            missing.append(feature if pd.isna(value) else f"{feature} ({value} is outside {low} to {high})")
     if missing:
         return False, False, f"the row of issue day D {issue:%d.%m.%Y} misses {', '.join(missing)}"
     if delay == 0:
