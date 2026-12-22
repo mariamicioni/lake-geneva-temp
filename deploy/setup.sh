@@ -191,7 +191,7 @@ main() {
   echo "  gcloud scheduler jobs pause feature-evening --location=$REGION"
 }
 
-# Only when the file is run (bash deploy/setup.sh), not when a test loads its functions.
+# Only when the file is run (bash deploy/setup.sh), not when a test or page.sh loads its functions.
 # :- because a test reads the script through eval, where BASH_SOURCE is empty (set -u).
 if [[ "${BASH_SOURCE[0]:-}" == "$0" ]]; then
   main "$@"

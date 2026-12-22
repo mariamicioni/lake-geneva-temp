@@ -186,7 +186,7 @@ The web page (MS4) on saved example files, no key needed. It has its own image, 
 docker build -f Dockerfile.app -t lake-geneva-page .
 docker run --rm -p 8080:8080 -e LAKEGENEVA_APP_DATA=/files -v "$PWD/tests/fixtures/app:/files:ro" lake-geneva-page   # then open http://localhost:8080
 ```
-The page computes no forecast and no score. It shows the files that the pipelines write into the bucket: the published forecasts (`forecasts/`) and the monitoring report (`monitoring/report.json`, replaced after every evening run). The example forecasts are from December 2026, so the page then says that there is no newer one. With the bucket key in `GOOGLE_APPLICATION_CREDENTIALS`, `uv run streamlit run src/lakegeneva/app/page.py` shows the real files at http://localhost:8501.
+The page computes no forecast and no score. It shows the files that the pipelines write into the bucket: the published forecasts (`forecasts/`) and the monitoring report (`monitoring/report.json`, replaced after every evening run). The example forecasts are from December 2026, so the page then says that there is no newer one. With the bucket key in `GOOGLE_APPLICATION_CREDENTIALS`, `uv run streamlit run src/lakegeneva/app/page.py` shows the real files at http://localhost:8501. `deploy/page.sh` puts the page on Google Cloud Run (see [deploy/README.md](deploy/README.md)).
 
 ## Repository layout
 ```
@@ -199,6 +199,7 @@ src/lakegeneva/
 tests/         unit tests (run in CI); fixtures/ holds the small test sample
 data/          raw/ and features/ (not in Git: DVC pointer files raw.dvc, features.dvc)
 .github/workflows/  ci.yml (ruff + tests + image), feature-pipeline.yml (daily, catch-up at night), retrain.yml (weekly), promote.yml (by hand)
+deploy/        Google Cloud: the scheduler that starts the workflows (setup.sh, dispatch.yaml) and the web page on Cloud Run (page.sh)
 notebooks/     exploration only
 docs/          proposal and milestone summaries
 Dockerfile     image of the feature pipeline
@@ -241,6 +242,7 @@ I build this project on what the MLOps HS26 course teaches. When a file follows 
 | `src/lakegeneva/app/page.py`, `.streamlit/config.toml` | Streamlit [19] and Vega-Altair [20] documentation | Written for this project; shows only what the pipelines published, and says openly when a forecast is old, missing or not judged yet |
 | `src/lakegeneva/app/reader.py` | The file layouts of `inference/predict.py` and `monitoring/served.py` | Written for this project; loads no MLflow and no scikit-learn, and a test keeps the layouts equal to the pipelines |
 | `Dockerfile.app` | Block 1 exercise, Part C (multi-stage image, non-root, HEALTHCHECK with Python) [5] | Streamlit instead of FastAPI, only the dependency group `app`, port 8080 for Google Cloud Run, base images pinned by digest |
+| `deploy/page.sh` | Google Cloud documentation of Cloud Run (`gcloud run deploy`, public access, WebSockets, prices) and Artifact Registry [21] | Written for this project; an identity that may only read the bucket, at most one machine, and the image is named after the Git commit |
 | `DATACARD.md` | Block 1 lecture: document column names, dtypes and missing-value handling in a DATACARD.md [4] | Written for this project |
 
 **AI use:** Anthropic Claude helped me write and test the code and the documentation. 
@@ -266,3 +268,4 @@ I build this project on what the MLOps HS26 course teaches. When a file follows 
 [18] Astral (2026). Ruff, version 0.17.6: rules E, F, UP, B and ANN (`ruff check --show-settings`, docs.astral.sh/ruff/rules). checked on 27.11.2026
 [19] Streamlit (2026). Streamlit, version 1.69.0: documentation in the package (`st.metric`, `st.altair_chart`, `st.cache_data`, `AppTest`, `streamlit config show`). checked on 22.12.2026
 [20] Vega-Altair developers (2026). Vega-Altair, version 6.4.0: documentation in the package. checked on 22.12.2026
+[21] Google Cloud (2026). Cloud Run and Artifact Registry documentation and prices. accessed on 22.12.2026 from docs.cloud.google.com/run/docs, docs.cloud.google.com/artifact-registry/docs and cloud.google.com/run/pricing

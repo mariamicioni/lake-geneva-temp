@@ -1,7 +1,11 @@
-"""Checks of the scheduler in Google Cloud (deploy/). Google cannot run here, so the files are read as YAML and text."""
+"""Checks of deploy/: the scheduler and the web page in Google Cloud.
+
+Google cannot run here, so the files are read as YAML and text, or run with a fake gcloud.
+"""
 # How to run: `uv run pytest` (locally) - CI runs the same on every push.
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -11,12 +15,14 @@ from pathlib import Path
 import pytest
 import yaml  # PyYAML: a Google Workflow is a YAML file
 
+from lakegeneva.app import reader
 from lakegeneva.features import bafu_check, check_fresh
 from tests.workflow_yaml import crons
 
 ROOT = Path(__file__).parent.parent
 DISPATCH = ROOT / "deploy" / "dispatch.yaml"
 SETUP = ROOT / "deploy" / "setup.sh"
+PAGE = ROOT / "deploy" / "page.sh"
 FEATURE_PIPELINE = ROOT / ".github" / "workflows" / "feature-pipeline.yml"
 RETRAIN = ROOT / ".github" / "workflows" / "retrain.yml"
 
@@ -295,6 +301,147 @@ def test_a_failed_scheduler_job_is_tried_again_and_then_stops_the_script(exists,
         check=True,
     ).stdout.decode()
     assert out.strip() == expected
+
+
+# --- The script of the web page (deploy/page.sh) --------------------------------------------
+
+# Every program that page.sh calls is replaced by a function that only writes down the call
+# (one line each) and gives the answer of a healthy Google Cloud. `export -f`: the script
+# runs in a bash of its own, and exported functions reach it. The variables choose what goes
+# wrong: BUCKETS (the buckets of the project), CHANGED (what git status prints), HEALTH (the
+# page's answer), and the exit codes of git status (GIT), the deploy (DEPLOY) and the switch
+# of the visitors to the new version (TRAFFIC).
+FAKE_CLOUD = """
+gcloud() {
+  echo "gcloud $*" >> "$CALLS"
+  case "$*" in
+    "config get-value project") echo "$PROJECT_SET" ;;
+    "iam service-accounts describe"*|"artifacts repositories describe"*) return "$MISSING" ;;
+    "storage buckets list"*) echo "$BUCKETS" ;;
+    "run deploy"*) return "$DEPLOY" ;;
+    "run services update-traffic"*) return "$TRAFFIC" ;;
+    "run services describe"*) echo "https://page.example" ;;
+  esac
+}
+docker() { echo "docker $*" >> "$CALLS"; }
+curl() { echo "curl $*" >> "$CALLS"; echo "$HEALTH"; }
+git() { if [[ "$1" == status ]]; then printf '%s' "$CHANGED"; return "$GIT"; else echo 0123456789abcdef; fi; }
+sleep() { :; }
+export -f gcloud docker curl git sleep
+bash deploy/page.sh
+"""
+
+
+def run_page(tmp_path: Path, **what: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Runs the whole page.sh with the fake programs; returns the result and every call it made."""
+    runner = bash()
+    if runner is None:
+        if sys.platform.startswith("linux"):
+            pytest.fail("bash is missing on Linux")
+        pytest.skip("no Git bash on this Windows computer")
+    calls = tmp_path / "calls.txt"
+    calls.touch()
+    healthy = {"PROJECT_SET": "my-project", "BUCKETS": f"another-bucket\n{reader.BUCKET}", "CHANGED": "", "GIT": "0"}
+    healthy |= {"MISSING": "1", "DEPLOY": "0", "TRAFFIC": "0", "HEALTH": "ok"}
+    # as_posix: Git's bash understands C:/... but not backslashes.
+    env = os.environ | healthy | what | {"CALLS": calls.as_posix()}
+    result = subprocess.run([runner, "-c", FAKE_CLOUD], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+    return result, calls.read_text(encoding="utf-8").splitlines()
+
+
+def one(calls: list[str], start: str) -> str:
+    """The one call that starts like this."""
+    found = [call for call in calls if call.startswith(start)]
+    assert len(found) == 1, (start, found)
+    return found[0]
+
+
+def test_the_page_goes_online_with_the_image_of_the_current_commit(tmp_path):
+    result, calls = run_page(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "The page is online, for everybody: https://page.example" in result.stdout
+    image = "europe-west6-docker.pkg.dev/my-project/web/lake-geneva-page:0123456789abcdef"
+    build = one(calls, "docker build")
+    assert "-f Dockerfile.app" in build and "APP_VERSION=0123456789abcdef" in build and f"-t {image}" in build
+    assert one(calls, "docker push") == f"docker push {image}"
+    deploy = one(calls, "gcloud run deploy")
+    assert f"--image={image}" in deploy
+    # All visitors to the new version, also after a rollback (review of 22.12.2026).
+    traffic = one(calls, "gcloud run services update-traffic lake-geneva-page")
+    assert "--to-latest" in traffic
+    # Built, stored, deployed, visitors sent there, checked: in this order.
+    order = [calls.index(call) for call in (build, one(calls, "docker push"), deploy, traffic)]
+    assert order == sorted(order) and calls[-1] == "curl -fsS --max-time 20 https://page.example/_stcore/health"
+    # Reading setup.sh for its helpers must not run it: no scheduler, no token.
+    assert not [call for call in calls if "scheduler" in call or "secrets" in call or "workflows" in call]
+
+
+def test_the_page_is_public_but_may_only_read_the_bucket(tmp_path):
+    _, calls = run_page(tmp_path)
+    account = "lake-geneva-page@my-project.iam.gserviceaccount.com"
+    deploy = one(calls, "gcloud run deploy").split()
+    assert "--allow-unauthenticated" in deploy and f"--service-account={account}" in deploy
+    # The only right that is given to anybody: reading, on the bucket the page reads.
+    assert [call for call in calls if "add-iam-policy-binding" in call] == [
+        f"gcloud storage buckets add-iam-policy-binding gs://{reader.BUCKET}"
+        f" --member=serviceAccount:{account} --role=roles/storage.objectViewer"
+    ]
+    # It has that right before the page starts.
+    assert calls.index(" ".join(deploy)) > calls.index(one(calls, "gcloud storage buckets add-iam-policy-binding"))
+
+
+def test_the_page_cannot_become_expensive(tmp_path):
+    _, calls = run_page(tmp_path)
+    deploy = one(calls, "gcloud run deploy").split()
+    # Nothing runs without a visitor, one instance for the whole service, a small machine.
+    # Not --max-instances: it limits each version by itself (review of 22.12.2026).
+    assert {"--min=0", "--max=1", "--cpu=1", "--memory=512Mi"} <= set(deploy)
+    assert not [option for option in deploy if option.startswith(("--max-instances", "--min-instances"))]
+    assert "--no-cpu-throttling" not in deploy  # it would count the time without visitors too
+    # The port of the image, where Cloud Run sends the visitors.
+    dockerfile = (ROOT / "Dockerfile.app").read_text(encoding="utf-8")
+    assert "--port=8080" in deploy and "STREAMLIT_SERVER_PORT=8080" in dockerfile and "EXPOSE 8080" in dockerfile
+    assert "--disable-vulnerability-scanning" in one(calls, "gcloud artifacts repositories create")
+
+
+def test_running_the_page_script_again_creates_nothing_twice(tmp_path):
+    result, calls = run_page(tmp_path, MISSING="0")  # the account and the image folder exist
+    assert result.returncode == 0, result.stderr
+    assert not [call for call in calls if " create " in call]
+    assert one(calls, "gcloud run deploy")
+
+
+@pytest.mark.parametrize(
+    ("what", "message", "deployed"),
+    [
+        ({"CHANGED": " M src/lakegeneva/app/page.py"}, "not committed. Nothing was deployed", False),
+        ({"GIT": "128"}, "", False),  # git status itself fails and prints why
+        ({"PROJECT_SET": ""}, "No project is set", False),
+        # Another project is selected: its buckets, or none, or a name that only starts the same.
+        ({"BUCKETS": "another-bucket"}, "is not in the project my-project. Nothing was changed", False),
+        ({"BUCKETS": ""}, "is not in the project my-project. Nothing was changed", False),
+        ({"BUCKETS": f"{reader.BUCKET}-old"}, "is not in the project my-project. Nothing was changed", False),
+        ({"DEPLOY": "1"}, "", True),  # gcloud itself prints what went wrong
+        ({"TRAFFIC": "1"}, "", True),
+        ({"HEALTH": "Forbidden"}, "The page does not answer", True),
+    ],
+)
+def test_the_page_script_stops_and_never_says_online_when_something_is_wrong(tmp_path, what, message, deployed):
+    result, calls = run_page(tmp_path, **what)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert "online" not in result.stdout
+    assert bool([call for call in calls if call.startswith("gcloud run deploy")]) is deployed
+    if not deployed:
+        # The script had only asked two questions: nothing was built, created or allowed.
+        questions = {"gcloud config get-value project", "gcloud storage buckets list --format=value(name)"}
+        assert set(calls) <= questions
+
+
+def test_the_page_script_has_unix_line_endings_and_stops_at_errors():
+    assert b"\r" not in PAGE.read_bytes()
+    text = PAGE.read_text(encoding="utf-8")
+    assert text.startswith("#!/usr/bin/env bash\n") and "\nset -euo pipefail\n" in text
 
 
 # --- No token anywhere in the repository ----------------------------------------------------

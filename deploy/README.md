@@ -1,4 +1,9 @@
-# The scheduler in Google Cloud (MS3 editorial point A1)
+# What runs in Google Cloud
+
+- [The scheduler](#the-scheduler-ms3-editorial-point-a1) starts the GitHub workflows on time (`setup.sh`, `dispatch.yaml`).
+- [The web page](#the-web-page-ms4) shows the forecasts to everybody (`page.sh`).
+
+# The scheduler (MS3 editorial point A1)
 
 GitHub's own schedule started the evening run of the feature pipeline 3 to 6 hours late
 (16.–20.12.2026). A run started through GitHub's "Run workflow" API starts within seconds.
@@ -91,3 +96,61 @@ Within the free tiers (Google's pricing pages, read on 21.12.2026):
   about 280 executions a month, each with one external call (GitHub) and a few internal
   steps.
 - Secret Manager: one secret, read about 280 times a month.
+
+# The web page (MS4)
+
+`page.sh` puts the public web page (`src/lakegeneva/app/`, image `Dockerfile.app`) on
+Google Cloud Run in Zurich, next to the bucket. The page has no pipeline code. It reads the
+published forecasts and the monitoring report from the bucket, so it does not have to be
+deployed again when there is a new forecast or a new champion.
+
+```
+Visitor -> Cloud Run service lake-geneva-page (public, no login)
+             identity lake-geneva-page: may only read the bucket
+             -> gs://lake-geneva-temp-data  forecasts/<S>.json, monitoring/report.json
+```
+
+## Putting it online, or a new version of it
+
+In Cloud Shell, in the project of the bucket, after CI is green for the commit:
+```
+cd lake-geneva-temp
+git pull
+gcloud config set project <project id>
+bash deploy/page.sh
+```
+The script asks for nothing. It builds the image of the current commit (the commit is the
+name of the image), stores it in Artifact Registry, starts it and prints the address. The
+address stays the same for every later version. The script changes nothing if the bucket is
+not in the selected project, or if a file was changed after the commit. It says "online" only
+after the new version has answered a visitor without a login.
+
+- What the page logged: `gcloud run services logs read lake-geneva-page --region=europe-west6 --limit=50`
+- Which commit was deployed last: `gcloud run services describe lake-geneva-page --region=europe-west6 --format="value(spec.template.spec.containers[0].image)"`
+- Back to an earlier version: in the console, Cloud Run → `lake-geneva-page` → Revision history → the three dots next to the version → Manage traffic → Send all traffic to one revision. The next run of `page.sh` sends all visitors to the new version again.
+- Which version the visitors see: `gcloud run services describe lake-geneva-page --region=europe-west6 --format="yaml(status.traffic)"`
+- Take it offline (after the course): `gcloud run services delete lake-geneva-page --region=europe-west6`
+
+## Rights
+
+The page is public, so its identity (service account `lake-geneva-page`) has one right:
+`roles/storage.objectViewer` on this one bucket. It can read and list the files, and it
+cannot change or delete them. There is no key file: Cloud Run gives the page its identity.
+The bucket itself stays closed to the public.
+
+## Costs
+
+From Google's pricing pages, read on 22.12.2026. The machine is as small as the page allows
+(1 CPU, 512 MB; 15 open tabs used 175 MB) and runs only while somebody looks at the page.
+
+- **An open browser tab counts as "somebody looks"**, also in the background, because the
+  page keeps a connection open. Zurich costs 0.0000336 USD per CPU second and 0.0000035
+  USD per GB second, together about 0.13 USD per hour. The free tier covers about 35 hours a
+  month. After that, a tab that stays open day and night costs about 3 USD a day. So close
+  the tab after looking.
+- Ten open tabs cost the same as one: the limit is one machine (`--max=1` for the whole
+  service; Google may go over this limit for a short time).
+- Artifact Registry: 0.5 GB of images are free, then about 0.10 USD per GB and month. One
+  image is about 0.19 GB. Old images can be deleted in the console. The scan for security
+  problems is off, because it costs money per image.
+- The budget of the project (10 USD) sends an email. It does not stop anything.
