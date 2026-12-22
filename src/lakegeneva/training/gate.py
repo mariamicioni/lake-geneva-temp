@@ -53,41 +53,13 @@ import numpy as np  # np.isfinite on many numbers at once
 import pandas as pd  # the feature table and the forecasts
 
 from lakegeneva.common import baselines, features, forecasting, winter_policy  # shared definitions; the winter months
+
+# The limits of the checks, from the one file for all settings (MS3 editorial point E2). Each
+# number is explained there. All were fixed from data before the test period, never from a
+# test day.
+from lakegeneva.common.settings import MAX_CHANGE, MAX_LABEL_AGE_DAYS, MAX_MAE_INCREASE, MAX_SHADOW_DIFFERENCE, NEWEST_DAYS
 from lakegeneva.features import check_fresh  # the issue-day check of the feature pipeline
 from lakegeneva.training import experiments, train  # row 3 (persistence + the average change); the scored days
-
-# --- Settings -----------------------------------------------------------------
-# All numbers were fixed from principles and from data before the test period, never
-# from a test day (17.11.2026; each one is explained next to it below).
-# G2: how much worse than the champion the validation MAE may be: about 1 % of the
-# persistence MAE on the validation days (0.606 degC). With the same code and the same
-# old data the validation MAE does not change at all, so any increase comes from a
-# change in the code or in the old data.
-MAX_MAE_INCREASE = 0.005
-# G3: how far the new model's forecast may be from the champion's on one day. A normal
-# weekly retrain moves a forecast by 0.015 degC on average and by at most 0.113 degC
-# (validation days, 17.11.2026). 0.3 is almost 3 times that largest move.
-MAX_SHADOW_DIFFERENCE = 0.3
-# G4: the largest change from the last reading to tomorrow's mean in the 365 rows whose
-# label was known at 18:00 on the first test day (21.01.2024-19.01.2025; it happened on
-# 29.06.2024). It is fixed here as a number: taken from all training rows, it would come
-# from a test-day label (8.29 degC on 06.07.2025), so a test day would set the limit
-# (found in the review of 17.11.2026). A bigger predicted change is a sign of a broken
-# model, not a proof.
-MAX_CHANGE = 5.304583
-# G3 and G4 look at the newest rows that have all features (with or without a label).
-NEWEST_DAYS = 7
-# G5: how old the newest row WITH A LABEL may be. Normal: on Monday morning (retrain.yml)
-# it is Friday's row, 3 days old, because a label needs the whole next day. If the
-# feature run of Sunday failed, it is Thursday's (4 days), while Saturday's row still
-# passes the issue-day check (one day late). 5 gives one more day. Older means that the
-# labels stopped coming although the features did not (review of 18.11.2026: with
-# fresh features and no new label for 37 days, the gate still passed).
-MAX_LABEL_AGE_DAYS = 5
-# G6 has no number of its own: the winter MAE may be at most persistence's, the same
-# rule that made option B eligible in question 7 of experiments.py (fixed and committed
-# on 19.12.2026 before it was run). No tolerance: a model that is worse than "no
-# change" in the winter should not be served there.
 
 # The six checks, in the order they run, with the names used in the MLflow tags.
 CHECKS = (

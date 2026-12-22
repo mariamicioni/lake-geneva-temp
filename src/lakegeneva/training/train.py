@@ -39,7 +39,11 @@ from sklearn.preprocessing import StandardScaler  # every feature to mean 0, spr
 # answer (a change) to the forecast (a temperature), and the winter policy.
 from lakegeneva.common import baselines, feature_store, features, forecasting, winter_policy
 
-# --- Settings -----------------------------------------------------------------
+# The penalty strengths to try and the smallest training set, from the one file for all
+# settings (MS3 editorial point E2). Each number is explained there.
+from lakegeneva.common.settings import ALPHAS, MIN_TRAIN_ROWS
+
+# --- The models ----------------------------------------------------------------
 # The two models: all ten features, and only the five water features (review point
 # B2: "a pass would not show that the weather features add anything"). Both are
 # trained and tested on the same rows, so only the features differ.
@@ -50,13 +54,6 @@ FEATURES_FULL = FEATURE_SETS["full"]
 # the model of WINTER_FEATURE_SET. This is the one result that is registered (track.py).
 POLICY = "winter_policy"
 WINTER_FEATURE_SET = "water_only"
-# The penalty strengths that are tried on the validation year (from weak to strong).
-# The range is wide on purpose: on 14.11.2026 the best value of a first, shorter
-# list (0.1 to 1,000) was its largest one, so the best value could lie beyond it.
-ALPHAS = (0.1, 1.0, 10.0, 100.0, 300.0, 1000.0, 3000.0, 10000.0, 30000.0)
-# A validation day counts only if at least 90 earlier rows (about three months) can
-# be used for training. The first days of the validation year have almost none.
-MIN_TRAIN_ROWS = 90
 
 
 def model_rows(table: pd.DataFrame) -> pd.DataFrame:
@@ -213,7 +210,7 @@ def evaluate(rows: pd.DataFrame, forecast: pd.Series) -> pd.DataFrame:
     error_model = (forecast - part[features.LABEL]).abs()
     error_persistence = (baselines.persistence(part) - part[features.LABEL]).abs()
     # The target baseline: trend-adjusted persistence with the factor that was chosen
-    # on the validation days and frozen (baselines.TREND_FACTOR, MS2 review point B1).
+    # on the validation days and frozen (settings.TREND_FACTOR, MS2 review point B1).
     error_trend = (baselines.target_baseline(part) - part[features.LABEL]).abs()
     # October to January by the day that is forecast (tomorrow), as in baselines.py.
     forecast_month = (part.index + pd.Timedelta(days=1)).month

@@ -21,68 +21,24 @@ import pandas as pd  # the daily table
 
 from lakegeneva.common import features  # the shared feature table and its column names
 
-# --- Settings -----------------------------------------------------------------
-# Days on which tomorrow's mean differs by more than 0.8 °C from the last
-# reading: the days where persistence fails (proposal, review point B3).
-BIG_CHANGE = 0.8
-# Success criterion: at least 20 % lower MAE than the target baseline (below), on
-# the same days.
-TARGET_GAIN = 0.20
-# The test days (review point A1): the first year with all features (21.01.2024
-# to 20.01.2025) is for validation, to choose the model settings in MS3, so it
-# never counts for the target. Only the days from here on count, and on each of
-# them the model is trained again on the earlier days whose label is already
-# known at 18:00 (walk-forward). The day just before is not used: its label is
-# the mean of the test day itself, and that day is not over at 18:00.
-TEST_START = pd.Timestamp("2025-01-21")
-# The last test day, frozen (MS3 editorial point B1). It is an issue day like all dates
-# here, the day on which the forecast is made: its forecast is for 29.11.2026. Before,
-# every new day became one more test day, so the verdict could change only because of the
-# days that are counted: the model of MS3 missed its two targets by just 0.0135 and
-# 0.0219 degC. The rule for the date looks at no result: it is the last test day of the MS3
-# report (677 test days, data version data-2026-11-29). The days after it are a series of
-# their own: they are shown with the same measures, but no target is judged on them.
-TEST_END = pd.Timestamp("2026-11-28")
-# The first day with all features: the validation days run from here to 19.01.2025.
-VALIDATION_START = pd.Timestamp("2024-01-21")
+# The periods, the target and the settings of the bootstrap. Each number is explained in
+# settings.py, the one file for all settings (MS3 editorial point E2).
+from lakegeneva.common.settings import (
+    BIG_CHANGE,
+    BLOCK_DAYS,
+    MIN_DAYS_BOOTSTRAP,
+    N_RESAMPLES,
+    SEED,
+    TARGET_GAIN,
+    TEST_END,
+    TEST_START,
+    TREND_FACTOR,
+    TREND_GRID,
+    VALIDATION_START,
+)
 
-# The name of the window with those later days, in every table of results.
+# The name of the window with the days after the test period, in every table of results.
 AFTER_TEST = "after the test"
-
-# --- The target baseline: chosen on the validation days, then frozen ------------
-# Before, the target was 20 % below the STRONGER of the two baselines on each
-# window's own test days. Then the choice could switch as new test days came in,
-# and the target moved with it (MS2 editorial summary, point B1). Now the baseline
-# and its trend factor were chosen ONCE, on the validation days only, on 20.11.2026,
-# and frozen in commit 52c68e5 (24.11.2026):
-# - the days: 21.01.2024 to 19.01.2025, every day with all features and a label
-#   (365 days). 20.01.2025 is left out: its label is the mean of 21.01.2025, the
-#   first test day (the same rule as train.known_at_18).
-# - the factor: the one with the lowest MAE on a grid from -1 to +1 in steps of
-#   0.005 (fit_trend_factor() below; the MAE because the target is an MAE).
-# Result: factor -0.075, MAE 0.4949 degC, against 0.5062 degC for plain persistence
-# (factor 0) and 0.7459 degC for the factor 1/3 of the MS1 reviews. So this is the
-# stronger baseline on the validation days, and it is the target baseline from now on.
-# The factor is NEGATIVE: tomorrow tends to move a little AGAINST the 3-day trend
-# ("mean-reverting persistence"). The gain over persistence is small (95 % interval
-# -0.0245 to -0.0001 degC) and the factor was fitted on those same days, so this is no
-# proof that it is better on new days. It is a fixed choice: the target never
-# switches back to plain persistence, also when persistence is better on some test
-# days. Plain persistence stays in every table, for comparison.
-# `python src/lakegeneva/common/baselines.py` fits the factor again, as a check.
-TREND_FACTOR = -0.075
-# The factors that fit_trend_factor() tries: -1.000, -0.995, ..., +1.000 (0 included).
-TREND_GRID = np.round(np.arange(-1, 1.0001, 0.005), 3)
-
-# Bootstrap: blocks of 7 days, 2,000 new test sets, a fixed seed (the same
-# interval on every run).
-BLOCK_DAYS = 7
-N_RESAMPLES = 2000
-SEED = 0
-# An interval needs at least 5 blocks (35 days). With fewer days the new test sets
-# are almost all the same, and the interval looks far too sure (checked on
-# 27.10.2026: 8 days gave a narrow interval that means nothing).
-MIN_DAYS_BOOTSTRAP = 5 * BLOCK_DAYS
 
 
 def persistence(table: pd.DataFrame) -> pd.Series:

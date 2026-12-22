@@ -522,8 +522,8 @@ def test_a_missing_validation_mae_stops_the_rule():
 
 
 def test_the_tolerance_of_the_rule_is_the_gate_s():
-    # The rule uses the same 0.005 degC as G2; gate.py imports experiments.py, so the
-    # number is written twice, and this test keeps the two the same.
+    # The rule uses the same 0.005 degC as G2. Both read it from settings.py (E2), and this
+    # test keeps it so.
     assert experiments.WINTER_TOLERANCE == gate.MAX_MAE_INCREASE
 
 

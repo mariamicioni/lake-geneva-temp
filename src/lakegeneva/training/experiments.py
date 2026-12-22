@@ -47,11 +47,12 @@ import numpy as np  # median of the measured times; np.ones for the "all test da
 import pandas as pd  # the daily feature table
 
 from lakegeneva.common import baselines, feature_store, features, location  # the baselines and column names; the read path; the lake point
+from lakegeneva.common.settings import MAX_MAE_INCREASE  # gate check G2; also the tolerance of the winter rule
 from lakegeneva.features import ingest_weather_runs  # the 48-hour-old forecast, here at the lake point (question 5)
 from lakegeneva.training import train  # the model and the walk-forward test
 
 # The training windows of question 2, in days (None: all earlier rows). Not shorter
-# than 4 months: a model needs at least train.MIN_TRAIN_ROWS = 90 rows.
+# than 4 months: a model needs at least settings.MIN_TRAIN_ROWS = 90 rows.
 WINDOWS = {"last 4 months": 120, "last 6 months": 182, "last 12 months": 365, "all earlier rows": None}
 # How often a new model is trained in question 3, in days. 100,000 days = never again
 # after the first test day.
@@ -90,10 +91,11 @@ OPTIONS = (OPTION_FULL, OPTION_PERSISTENCE, OPTION_SEASON, OPTION_WATER)
 SEASON_COLUMNS = ["season_sin", "season_cos"]
 YEAR_DAYS = 365.25
 SEASON_FEATURES = train.FEATURES_FULL + SEASON_COLUMNS
-# The tolerance of the rule, in degC: the same 0.005 as gate.MAX_MAE_INCREASE (G2),
-# about 1 % of the persistence MAE on the validation year (tests check that both agree;
-# gate.py imports this file, so it cannot be imported here).
-WINTER_TOLERANCE = 0.005
+# The tolerance of the rule, in degC: the same 0.005 as in gate check G2, about 1 % of the
+# persistence MAE on the validation year. When the rule was committed, the number stood here
+# a second time, because gate.py imports this file and Python allows no import in a circle.
+# Now both read it from settings.py (MS3 editorial point E2).
+WINTER_TOLERANCE = MAX_MAE_INCREASE
 # The rule (decide_winter below), on the scored days of the validation year:
 # 1. An option is eligible if its winter MAE is not higher than persistence's winter
 #    MAE AND its MAE over all scored validation days is at most WINTER_TOLERANCE higher
