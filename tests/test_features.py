@@ -183,10 +183,12 @@ def test_load_water_ignores_impossible_values(tmp_path, capsys):
     assert pd.isna(readings["flow_m3s"].iloc[1])
     # A slightly negative flow exists in the real BAFU data, so it must stay.
     assert readings["flow_m3s"].iloc[2] == -14.9
-    # The log says what happened.
-    output = capsys.readouterr().out
-    assert "2 values of water_temp_c" in output
-    assert "2 values of flow_m3s" in output
+    # The page of the GitHub run says what happened: "::warning" at the start of the line.
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(" outside")[0] for line in lines] == [
+        "::warning title=Impossible values ignored::2 values of water_temp_c",
+        "::warning title=Impossible values ignored::2 values of flow_m3s",
+    ]
 
 
 def test_a_wrong_value_in_a_newer_file_does_not_replace_a_good_value(tmp_path):
@@ -534,7 +536,7 @@ def test_the_limits_themselves_and_a_day_without_sun_are_real_values(tmp_path, c
     row = features.weather_features(foggy.reset_index(drop=True)).loc[pd.Timestamp("2026-12-21")]
     assert row["sunshine_fc_d1"] == 0.0 and row["wind_max_fc_d1"] == 0.0 and row.notna().all()
     # Nothing was ignored.
-    assert "Warning" not in capsys.readouterr().out
+    assert "ignored" not in capsys.readouterr().out
 
 
 def test_a_day_in_kelvin_gives_no_weather_features(tmp_path):
@@ -633,8 +635,8 @@ def test_a_column_of_only_true_or_false_in_a_newer_file_is_ignored(tmp_path, cap
     assert features.load_weather(tmp_path)[features.TEMPERATURE].tolist() == [10.0] * 24
     assert features.load_single_runs(tmp_path)[features.TEMPERATURE].tolist() == [10.0] * 48
 
-    # The log says how many values were ignored in each kind of file.
-    ignored = [line.split()[1] for line in capsys.readouterr().out.splitlines() if line.startswith("Warning")]
+    # The warnings say how many values were ignored in each kind of file.
+    ignored = [line.split("::")[2].split()[0] for line in capsys.readouterr().out.splitlines()]
     assert ignored == ["1", "24", "48"]
 
 

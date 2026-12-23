@@ -845,6 +845,24 @@ def test_a_table_that_cannot_be_read_is_logged_in_the_folder_of_the_evening(tmp_
     assert error["text"].startswith("FileNotFoundError")
 
 
+def test_a_late_forecast_gives_a_warning_on_the_page_of_the_run(local_mlflow, tmp_path, monkeypatch, capsys):
+    table = lake("2024-12-20")
+    register(table, "policy")
+    monkeypatch.setattr(feature_store, "load_features", lambda: (table, PROVEN))
+    monkeypatch.setattr(predict, "LocalStore", Timed)
+    # In the evening: on time, no warning.
+    command(tmp_path / "evening", monkeypatch, evening("2024-12-20", hour=20, minute=0))
+    output = capsys.readouterr().out
+    assert "on time" in output and "::warning" not in output
+    # GitHub's own timetable came after midnight (00:40 Swiss time): published, but late.
+    command(tmp_path / "night", monkeypatch, evening("2024-12-20", hour=23, minute=40))
+    assert "::warning title=Forecast late::forecast for 21.12.2024" in capsys.readouterr().out
+    # The next try finds the late forecast. It is done, so there is no second warning.
+    command(tmp_path / "night", monkeypatch, evening("2024-12-21", hour=5, minute=17), "--last-chance")
+    output = capsys.readouterr().out
+    assert "is already published" in output and "::warning" not in output
+
+
 class Broken(predict.LocalStore):
     """A store that cannot be written to."""
 

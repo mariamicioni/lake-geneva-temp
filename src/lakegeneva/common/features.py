@@ -113,8 +113,11 @@ def without_impossible(table: pd.DataFrame, limits: dict[str, tuple[float, float
         # An empty cell was no wrong value, so it does not count here.
         ignored = int((table[column].notna() & ~possible).sum())
         if ignored:
-            # Printed, so that it shows up in the log of the daily job.
-            print(f"Warning: {ignored} values of {column} outside {low} to {high} are ignored")
+            # "::warning" puts the text on the page of the GitHub run (README [17]). Before, it
+            # was a plain line in the log, where nobody looks while the run is green (deep
+            # review of 23.12.2026). The raw files are read again every evening, so the same
+            # wrong value is reported every evening from then on.
+            print(f"::warning title=Impossible values ignored::{ignored} values of {column} outside {low} to {high} are ignored")
         table[column] = numbers.where(possible)
     return table
 

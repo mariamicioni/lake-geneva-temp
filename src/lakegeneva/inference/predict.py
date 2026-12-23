@@ -632,6 +632,11 @@ def main() -> None:
     if result.outcome == "pending":
         # Green, with a warning in the run summary: a later try or the catch-up run tries again.
         print(f"::warning title=Forecast pending::{result.text}")
+    elif result.outcome == "published" and not on_time(result.stored_at, service):
+        # Green too, because there is a forecast. But if the scheduler in Google Cloud stops,
+        # GitHub's own late timetable still publishes, and before, only a line in the log said
+        # that the promise was broken (deep review of 23.12.2026).
+        print(f"::warning title=Forecast late::{result.text}")
     else:
         print(result.text)
 
