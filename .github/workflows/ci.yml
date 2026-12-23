@@ -24,9 +24,9 @@ jobs:
       # 2. Install uv, the package manager (it also installs the Python version
       #    from .python-version). enable-cache keeps downloaded packages between
       #    runs, so the next run is faster. version: one fixed uv in all workflows (the one
-      #    of the green runs of 22.12.2026). It also decides the exact Python (3.12.16).
-      #    Without it, setup-uv takes the newest uv: at least five different versions ran
-      #    between 23.11 and 22.12.2026 (review of 22.12.2026).
+      #    of the green runs of 22.12.2026). It also chooses the exact Python: 3.12.16 with
+      #    this version of uv. Without it, setup-uv takes the newest uv: at least five
+      #    different versions ran between 23.11 and 22.12.2026 (review of 22.12.2026).
       - uses: astral-sh/setup-uv@v10.2.0   # no moving major tag, so the full version
         with:
           version: "0.14.0"  # fixed, not the newest

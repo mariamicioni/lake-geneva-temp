@@ -576,7 +576,7 @@ def test_a_rollback_whose_time_cannot_be_saved_turns_red_with_the_advice(local_m
         real_tag(self, name, version, key, value)
 
     monkeypatch.setattr(mlflow.MlflowClient, "set_model_version_tag", no_time)
-    # Astra's case: the rollback to v1 moves the alias, then DagsHub fails on the time.
+    # Codex's case: the rollback to v1 moves the alias, then DagsHub fails on the time.
     with pytest.raises(RuntimeError, match="Promote v1 again"):
         track.promote_by_hand("1")
     assert local_mlflow.get_model_version_by_alias(track.MODEL_NAME, track.CHAMPION).version in (1, "1")

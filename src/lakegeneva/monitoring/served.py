@@ -19,9 +19,10 @@ After every run of the evening job, the report is stored in the bucket for the w
     uv run python -m lakegeneva.monitoring.served             # read-only: prints the report
     uv run python -m lakegeneva.monitoring.served --publish   # also stores it for the web page
 """
-# The windows below were fixed on 21.12.2026, before any of their results existed
-# (agreed with two reviews that evening, committed before the first label of the window,
-# 22.12, was in the table). They are the numbers of docs/ms4_summary.pdf.
+# The windows below were fixed on 21.12.2026 (agreed with two AI reviews that evening,
+# committed at 23:56). No real mean of their target days existed then. One result was
+# already known: the forecast of the first evening had come on time, at 20:15. They are
+# the numbers of docs/ms4_summary.pdf.
 
 import argparse  # reads the options --store, --features and --publish
 import datetime as dt  # the dates and the clock

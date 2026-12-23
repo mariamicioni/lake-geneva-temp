@@ -2,10 +2,10 @@
 
 At each retrain, before the gate can give the alias to a new version, the champion of
 the week before is scored on new days: from the second day after its last training row
-(the run parameter last_row) on. These labels did not exist when it learned, so this is
-a test on new days, which the gate cannot give: G2 compares the procedure on the same
-old validation days every week. Why the second day and not the first: see
-first_new_day() below.
+(the run parameter last_row) on. It did not learn from these labels, so this is a test on
+new days, which the gate cannot give: G2 compares the procedure on the same old
+validation days every week. Why the second day and not the first: see first_new_day()
+below.
 
 The result is logged on the weekly winter_policy run (track.py), next to the new
 version: the champion's MAE, persistence's MAE and the target baseline's MAE on exactly
@@ -55,8 +55,8 @@ def first_new_day(last_row: str) -> pd.Timestamp:
     # The label of a row is the mean of the NEXT day, also of its hours after 18:00. A
     # model that learned the row of 18.12 therefore knows the mean of the whole 19.12.
     # At 18:00 on 19.12 nobody could know that, so its forecast of that evening would
-    # not be a fair one: the first fair day is 20.12. The same rule (a forecast of day D
-    # learns only from rows up to D-2) stands in the walk-forward test
+    # not be a fair one: the first fair day is 20.12. The same rule (a forecast made on the
+    # evening of D learns only from rows up to D-2) stands in the walk-forward test
     # (train.known_at_18) and in the live forecast (predict.publish). Until 22.12.2026
     # the score started one day too early (found in a review on 22.12.2026, before the
     # first weekly score was logged). The price: the day in between (19.12 here) is in

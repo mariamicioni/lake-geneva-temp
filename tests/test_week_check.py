@@ -72,7 +72,7 @@ def test_the_promotion_time_counts_not_the_creation_time():
 
 
 def test_a_promotion_that_failed_halfway_does_not_stop_the_week():
-    # Astra's case (review of 21.12.2026): v10 passed the gate, its tag "gate" says
+    # Codex's case (review of 21.12.2026): v10 passed the gate, its tag "gate" says
     # "passed", but moving the alias failed. The champion is still v9 from last week
     # (with its promotion time), so the next automatic run trains again. v10 itself
     # is not the champion, so the rule never even looks at it.

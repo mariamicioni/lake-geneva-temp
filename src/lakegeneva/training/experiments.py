@@ -68,7 +68,7 @@ TIMING_REPEATS = 5
 WINTER_MONTHS = [12, 1, 2]
 
 # --- Question 7: what is served in winter (MS3 editorial point A2) ---------------
-# The rule below was written on 19.12.2026, checked by two AI reviews (Astra, Gemini)
+# The rule below was written on 19.12.2026, checked by two AI reviews (Codex, Gemini)
 # and committed BEFORE question 7 was first run on the real table, so its numbers
 # could not shape it. Known before: question 6 (01.12.2026) had already printed the
 # winter numbers of options 0, B and C on the validation year (full model - persistence
