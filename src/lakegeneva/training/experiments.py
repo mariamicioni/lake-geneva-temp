@@ -16,6 +16,8 @@ test of train.py:
    the validation year and on the test days (review of 30.11.2026).
 7. Winter: what is served from December to February: the full model, the full model
    with a season input, the water-only model, or persistence (MS3 editorial point A2).
+8. History: the water-only model trained on all days since 2016, not only on the days
+   that also have a weather forecast (a plan of docs/ms3_summary.pdf).
 
 Every difference that the README names comes with its 95 % interval, from the same
 bootstrap as the baselines, so every number of the README can be repeated.
@@ -27,7 +29,7 @@ have validation-only evidence (question 3 prints it for the weekly retrain). Que
 decides on the validation year. Question 6 only reports: it changes no setting.
 Question 7 decides on the validation year, with a rule that was written down and
 committed before question 7 was first run on the real table; the test days are only
-reported.
+reported. Question 8 uses only the validation year; no test day is scored.
 
     python src/lakegeneva/training/experiments.py
 """
@@ -619,6 +621,54 @@ def winter_choice(
     return table, pd.DataFrame(differences).T, chosen, reason
 
 
+def water_history(table: pd.DataFrame, rows: pd.DataFrame, alpha: float) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    """Question 8: is the water-only model better if it learns from all days since 2016? (validation year)
+
+    table: the whole feature table (its water features reach back to 2016). rows: the
+    rows with all ten features, from which today's model learns. alpha: the setting of
+    today's water-only model. Returns the MAEs, and the differences with 95 % intervals;
+    None if the table has less than a year of days before `rows`.
+    """
+    # Why: docs/ms3_summary.pdf promised this test for MS4. Both parts of the winter policy
+    # learn from the same rows, the ones with all ten features, so that a comparison shows
+    # only the effect of the features. These rows start on 21.01.2024, because the archive
+    # of the weather forecasts starts there. A model that needs no weather could also learn
+    # from the eight years before.
+    columns = train.FEATURE_SETS["water_only"]
+    # The same two rules as in train.model_rows, but only for the water features: no
+    # impossible value and no empty cell.
+    possible = features.without_impossible(table, features.PLAUSIBLE_FEATURES)
+    history = possible[possible[columns + [features.LABEL]].notna().all(axis=1)].sort_index()
+    if (history.index < rows.index.min()).sum() < 365:
+        return None
+    today = train.validation_forecast(rows, columns, alpha)
+    # Both models are scored on the same days: the days of the validation year for which
+    # today's model has a forecast (the days of question 7).
+    days = today.index
+    # The model with the long history chooses its own alpha, on these same days.
+    tried = {strength: train.walk_forward(history, columns, strength, days) for strength in train.ALPHAS}
+    long_alpha = min(tried, key=lambda strength: train.mae(rows, tried[strength]))
+    part = rows.loc[days]
+    truth = part[features.LABEL]
+    # The real first year in the name: with a table that somebody rebuilt from a later year on,
+    # "since 2016" would be wrong (review of 23.12.2026).
+    short_name, long_name = "water only, today's rows", f"water only, since {history.index.min().year}"
+    errors = {
+        "persistence": (baselines.persistence(part) - truth).abs(),
+        short_name: (today - truth).abs(),
+        long_name: (tried[long_alpha] - truth).abs(),
+    }
+    windows = {"winter": forecast_month_in(days, WINTER_MONTHS), "all days": np.ones(len(days), dtype=bool)}
+    result = pd.DataFrame(
+        {f"{window} MAE": {name: error[on].mean() for name, error in errors.items()} for window, on in windows.items()}
+    )
+    # What each model learned from, and its setting (persistence learns nothing).
+    result["alpha"] = pd.Series({short_name: alpha, long_name: long_alpha})
+    result["first training row"] = pd.Series({short_name: rows.index.min().date(), long_name: history.index.min().date()})
+    differences = {window: difference(errors[long_name], errors[short_name], on) for window, on in windows.items()}
+    return result, pd.DataFrame(differences).T
+
+
 def main() -> None:
     # Command-line options; __doc__ (the text at the top) becomes the --help text.
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -702,11 +752,20 @@ def main() -> None:
     print(winter.round(3).to_string())
     print("\n7 Winter: what is served from December to February (the validation year decides; 4 decimals)")
     # 4 decimals: the tolerance of the rule is 0.005 degC.
-    table, differences, chosen, reason = winter_choice(rows, test_days, alphas)
-    print(table.round(4).to_string())
+    options, differences, chosen, reason = winter_choice(rows, test_days, alphas)
+    print(options.round(4).to_string())
     print("\n  Differences (a - b, below 0: a is better) with 95 % intervals; they decide nothing")
     print(differences.round(4).to_string())
     print(f"\n  Chosen for the winter: {chosen}\n  Why: {reason}")
+    print("\n8 History: the water-only model trained on all days with water data (validation year only; 4 decimals)")
+    answer = water_history(table, rows, alphas["water_only"])
+    if answer is None:
+        print("  skipped: the water data starts too late. Get all of it with ingest_water.py --start 2016-01-01.")
+    else:
+        result, differences = answer
+        print(result.round(4).to_string())
+        print("\n  All days with water data - today's rows (below 0: the long history is better) with 95 % intervals")
+        print(differences.round(4).to_string())
 
 
 # Runs main() only when the file is started as a script, not when it is imported

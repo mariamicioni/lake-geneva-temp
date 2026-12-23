@@ -212,6 +212,8 @@ def test_without_the_06_utc_files_only_question_4_is_skipped(small, monkeypatch,
     assert "December to February" in printed
     assert "7 Winter" in printed
     assert "Chosen for the winter: " in printed
+    # The no-key rebuild starts in January 2024, so there is no long history for question 8.
+    assert "skipped: the water data starts too late" in printed
 
 
 def test_with_only_a_week_of_06_utc_files_question_4_is_skipped_too(small, monkeypatch, capsys):
@@ -588,3 +590,58 @@ def test_the_winter_choice_reads_no_test_label(autumn_to_spring):
     # The differences: each option against persistence and against today's model.
     assert f"{B} - persistence, validation year, winter" in differences.index
     assert f"{A} - {TODAY}, test days, all days" in differences.index
+
+
+# --- Question 8: the water-only model with all days since 2016 ----------------------
+
+
+def long_history() -> pd.DataFrame:
+    """A fake table from April 2023 to April 2025 whose weather forecasts start only on 01.09.2024."""
+    table = fake_rows(750, start="2023-04-01")
+    table.loc[table.index < "2024-09-01", features.WEATHER_FEATURES] = np.nan
+    return table
+
+
+def test_the_long_history_reaches_only_the_model_that_asks_for_it(monkeypatch):
+    monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
+    monkeypatch.setattr(train, "ALPHAS", (0.1, 10.0))
+    table = long_history()
+    table.loc["2023-04-01", "water_last"] = 400  # an impossible reading: this row counts as missing
+    rows = train.model_rows(table)
+    short, long = "water only, today's rows", "water only, since 2023"  # the first year of this table
+
+    result, differences = experiments.water_history(table, rows, 0.1)
+
+    assert result.loc[short, "first training row"].isoformat() == "2024-09-01"
+    assert result.loc[long, "first training row"].isoformat() == "2023-04-02"
+    # Today's model is the walk-forward test of train.py, and both are scored on its days.
+    today = train.validation_forecast(rows, train.FEATURE_SETS["water_only"], 0.1)
+    assert result.loc[short, "all days MAE"] == pytest.approx(train.mae(rows, today))
+    assert differences.loc["all days", "days"] == len(today)
+    assert differences.loc["all days", "diff"] == pytest.approx(result.loc[long, "all days MAE"] - result.loc[short, "all days MAE"])
+    # Other labels in 2023 change the model with the long history, and nothing else.
+    changed = table.copy()
+    changed.loc["2023-06-01":"2023-08-31", features.LABEL] += 100
+    other, _ = experiments.water_history(changed, train.model_rows(changed), 0.1)
+    assert other.loc[long, "all days MAE"] != pytest.approx(result.loc[long, "all days MAE"])
+    pd.testing.assert_series_equal(other.loc[short], result.loc[short])
+
+
+def test_question_8_reads_no_test_label(monkeypatch):
+    monkeypatch.setattr(train, "MIN_TRAIN_ROWS", 20)
+    monkeypatch.setattr(train, "ALPHAS", (0.1, 10.0))
+    table = long_history()
+    result, differences = experiments.water_history(table, train.model_rows(table), 0.1)
+
+    # Every label that is not known at 18:00 on the first test day changes.
+    table.loc[table.index >= baselines.TEST_START - pd.Timedelta(days=1), features.LABEL] += 100
+    again, differences_again = experiments.water_history(table, train.model_rows(table), 0.1)
+
+    pd.testing.assert_frame_equal(again, result)
+    pd.testing.assert_frame_equal(differences_again, differences)
+
+
+def test_without_a_year_of_earlier_days_there_is_no_answer_to_question_8():
+    table = long_history()
+    table = table[table.index >= "2023-09-15"]  # 352 days before the first row with weather
+    assert experiments.water_history(table, train.model_rows(table), 0.1) is None
