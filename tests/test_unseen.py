@@ -8,6 +8,7 @@ import pytest
 
 from lakegeneva.common import features
 from lakegeneva.monitoring import unseen
+from lakegeneva.training import train  # known_at_18: the rule of the walk-forward test
 from tests.test_train import fake_rows
 
 
@@ -32,21 +33,37 @@ def lake() -> pd.DataFrame:
     return table
 
 
-def champion(change: float = 0.1, last_row: str | None = "2026-12-20") -> dict:
+def champion(change: float = 0.1, last_row: str | None = "2026-12-19") -> dict:
     """What track.champion_info() gives: version, model and the params of its run."""
     return {"version": "9", "model": Fixed(change), "params": {} if last_row is None else {"last_row": last_row}, "metrics": {}}
 
 
-def test_only_the_rows_after_the_last_training_row_with_a_label_are_scored():
+def test_the_first_day_is_two_days_after_the_last_training_row():
+    # The label of the row of 19.12 is the mean of 20.12, also of its hours after 18:00. A
+    # model that learned this row knows too much for a forecast on the evening of 20.12: its
+    # first fair day is 21.12 (review of 22.12.2026: the score started one day too early).
     table = lake()
 
-    rows, missing, no_label = unseen.unseen_rows(table, "2026-12-20")
+    rows, missing, no_label = unseen.unseen_rows(table, "2026-12-19")
 
-    # 21.12 to 28.12: after the last training row, and with a label (29. and 30. have none yet).
+    # The row of 20.12 has a label and all features, and still it does not count.
+    assert table.loc["2026-12-20"].notna().all()
+    assert pd.Timestamp("2026-12-20") not in rows.index
+    # 21.12 to 28.12: with a label (29. and 30. have none yet).
     assert rows.index.min() == pd.Timestamp("2026-12-21")
     assert rows.index.max() == pd.Timestamp("2026-12-28")
     assert len(rows) == 8
     assert missing == [] and no_label == []
+
+
+def test_the_first_day_follows_the_rule_of_the_walk_forward_test():
+    # The same rule in two places must stay the same: on the first new day a model may know
+    # its last training row (train.known_at_18), one day earlier it may not.
+    table, last_row = lake(), pd.Timestamp("2026-12-19")
+    first = unseen.first_new_day("2026-12-19")
+
+    assert last_row in train.known_at_18(table, first).index
+    assert last_row not in train.known_at_18(table, first - pd.Timedelta(days=1)).index
 
 
 @pytest.mark.parametrize("lost", [features.LABEL, "air_temp_fc_d1"])
@@ -58,7 +75,7 @@ def test_a_day_twice_stops_the_score_also_if_the_copy_is_incomplete(lost):
     copy[lost] = np.nan
 
     with pytest.raises(ValueError, match="more than once"):
-        unseen.unseen_rows(pd.concat([table, copy]), "2026-12-20")
+        unseen.unseen_rows(pd.concat([table, copy]), "2026-12-19")
 
 
 @pytest.mark.parametrize("value", [np.nan, 281.65])  # missing, or 8.5 degC in Kelvin
@@ -66,7 +83,7 @@ def test_a_day_with_a_label_but_without_all_features_is_counted_not_scored(value
     table = lake()
     table.loc["2026-12-23", "air_temp_fc_d1"] = value
 
-    rows, missing, _ = unseen.unseen_rows(table, "2026-12-20")
+    rows, missing, _ = unseen.unseen_rows(table, "2026-12-19")
 
     assert missing == [pd.Timestamp("2026-12-23")]
     assert pd.Timestamp("2026-12-23") not in rows.index
@@ -77,7 +94,7 @@ def test_a_day_without_a_label_is_counted_but_the_newest_days_are_not():
     table = lake()
     table.loc["2026-12-24", features.LABEL] = np.nan
 
-    rows, _, no_label = unseen.unseen_rows(table, "2026-12-20")
+    rows, _, no_label = unseen.unseen_rows(table, "2026-12-19")
 
     # 29. and 30.12 cannot have a label yet: not counted as missing labels.
     assert no_label == [pd.Timestamp("2026-12-24")]
@@ -86,7 +103,7 @@ def test_a_day_without_a_label_is_counted_but_the_newest_days_are_not():
 
 def test_the_champion_persistence_and_the_target_baseline_are_scored_on_the_same_days():
     table = lake()
-    rows, _, _ = unseen.unseen_rows(table, "2026-12-20")
+    rows, _, _ = unseen.unseen_rows(table, "2026-12-19")
 
     per_day, summary = unseen.score(Fixed(0.1), rows)
 
@@ -111,9 +128,12 @@ def test_the_ratio_is_undefined_without_days_or_when_persistence_makes_no_error(
     assert unseen.ratio(model, persistence) == expected
 
 
-def test_no_new_day_gives_no_numbers_not_zeros():
+@pytest.mark.parametrize("last_row", ["2026-12-28", "2026-12-27"])
+def test_no_new_day_gives_no_numbers_not_zeros(last_row):
+    # Learned up to the newest row with a label (28.12), or up to the row before it: then
+    # the row of 28.12 comes only one day later and does not count yet.
     table = lake()
-    rows, _, _ = unseen.unseen_rows(table, "2026-12-28")  # the newest row with a label
+    rows, _, _ = unseen.unseen_rows(table, last_row)
 
     per_day, summary = unseen.score(Fixed(0.1), rows)
 
@@ -132,14 +152,14 @@ def test_no_new_day_gives_no_numbers_not_zeros():
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf])
 def test_a_forecast_that_is_not_a_number_stops_the_score(bad):
-    rows, _, _ = unseen.unseen_rows(lake(), "2026-12-20")
+    rows, _, _ = unseen.unseen_rows(lake(), "2026-12-19")
 
     with pytest.raises(ValueError, match="not a number"):
         unseen.score(Fixed(bad), rows)
 
 
 def test_a_day_twice_stops_the_score():
-    rows, _, _ = unseen.unseen_rows(lake(), "2026-12-20")
+    rows, _, _ = unseen.unseen_rows(lake(), "2026-12-19")
     twice = pd.concat([rows, rows.iloc[:1]])
 
     with pytest.raises(ValueError, match="more than once"):
@@ -147,7 +167,7 @@ def test_a_day_twice_stops_the_score():
 
 
 def test_a_forecast_on_other_days_stops_the_score(monkeypatch):
-    rows, _, _ = unseen.unseen_rows(lake(), "2026-12-20")
+    rows, _, _ = unseen.unseen_rows(lake(), "2026-12-19")
     # A model whose forecast comes back on other dates (shifted by one day).
     monkeypatch.setattr(
         unseen.forecasting, "temperature_for_rows", lambda model, part: pd.Series(1.0, index=part.index + pd.Timedelta(days=1))
@@ -161,7 +181,7 @@ def test_the_weekly_score_of_a_champion():
     result = unseen.monitor(champion(), None, lake())
 
     assert result["status"] == unseen.OK and result["error"] is None
-    assert (result["version"], result["last_row"]) == ("9", "2026-12-20")
+    assert (result["version"], result["last_row"]) == ("9", "2026-12-19")
     assert result["summary"]["days"] == 8
     assert result["summary"]["missing_feature_days"] == 0 and result["summary"]["no_label_days"] == 0
     assert len(result["per_day"]) == 8
@@ -242,7 +262,7 @@ def test_missing_labels_at_the_end_of_the_week_are_counted(missing, expected):
     table = lake()
     table.loc[missing, features.LABEL] = np.nan
 
-    rows, _, no_label = unseen.unseen_rows(table, "2026-12-20")
+    rows, _, no_label = unseen.unseen_rows(table, "2026-12-19")
 
     assert no_label == [pd.Timestamp(day) for day in expected]
     assert len(rows) == 8 - len(expected)
@@ -251,7 +271,7 @@ def test_missing_labels_at_the_end_of_the_week_are_counted(missing, expected):
 def test_a_day_that_is_not_in_the_table_at_all_counts_as_without_a_label():
     table = lake().drop(pd.Timestamp("2026-12-25"))
 
-    _, _, no_label = unseen.unseen_rows(table, "2026-12-20")
+    _, _, no_label = unseen.unseen_rows(table, "2026-12-19")
 
     assert no_label == [pd.Timestamp("2026-12-25")]
 
@@ -263,7 +283,7 @@ def test_an_evening_with_late_bafu_data_demands_one_label_less():
     table.loc["2026-12-30", "n_readings_d0"] = 40
     table.loc["2026-12-28", features.LABEL] = np.nan
 
-    _, _, no_label = unseen.unseen_rows(table, "2026-12-20")
+    _, _, no_label = unseen.unseen_rows(table, "2026-12-19")
 
     assert no_label == []
 

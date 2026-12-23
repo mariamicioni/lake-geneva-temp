@@ -114,7 +114,7 @@ Where to look: the runs and the registered model are public in the [MLflow pages
 
 **The monitoring** (MS3 editorial point B2) answers two questions:
 - *Were the published forecasts good, and on time?* After every evening run, `src/lakegeneva/monitoring/served.py` compares each published forecast with the real mean and with the persistence that was written into the same file. A missing forecast or a late one is counted, not hidden. The result is `monitoring/report.json` in the bucket.
-- *Is the model good on new days?* At each retrain, `src/lakegeneva/monitoring/unseen.py` scores the last champion on the days that got their label after its training, against persistence and the target baseline (in MLflow: `prev_champion_unseen_…`). It decides nothing; a champion that was worse than persistence gives a warning.
+- *Is the model good on new days?* At each retrain, `src/lakegeneva/monitoring/unseen.py` scores the last champion on new days, against persistence and the target baseline (in MLflow: `prev_champion_unseen_…`). The first of these days is two days after its last training row, the same rule as in the walk-forward test: a forecast of day D may only know the rows up to D-2. The score decides nothing; a champion that was worse than persistence gives a warning.
 
 **The page** (`src/lakegeneva/app/page.py`, on Google Cloud Run) only shows these files. It makes no forecast, and the mean errors come from the report. Only for the table of single days it subtracts the real mean from each forecast.
 

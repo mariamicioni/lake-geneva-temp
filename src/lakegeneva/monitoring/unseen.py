@@ -1,10 +1,11 @@
 """The weekly score of the champion on days it never saw (MS3 editorial point B2).
 
 At each retrain, before the gate can give the alias to a new version, the champion of
-the week before is scored on the rows that got their label AFTER it was trained: the
-rows after its last training row (the run parameter last_row). These labels did not
-exist when it learned, so this is a test on new days, which the gate cannot give: G2
-compares the procedure on the same old validation days every week.
+the week before is scored on new days: from the second day after its last training row
+(the run parameter last_row) on. These labels did not exist when it learned, so this is
+a test on new days, which the gate cannot give: G2 compares the procedure on the same
+old validation days every week. Why the second day and not the first: see
+first_new_day() below.
 
 The result is logged on the weekly winter_policy run (track.py), next to the new
 version: the champion's MAE, persistence's MAE and the target baseline's MAE on exactly
@@ -14,7 +15,7 @@ What this number is and is not:
 - It is the model's skill on new days, with the forecast made again from today's table.
   On an evening when BAFU was late, the forecast that was really served used fewer
   readings. What users got is measured separately (monitoring/served.py).
-- It looks back. v9 was promoted on 21.12.2026, so its score on 19.12 says how good it
+- It looks back. v9 was promoted on 21.12.2026, so its score on 20.12 says how good it
   would have been; v8 served that day.
 - It decides nothing. A few days a week are far too few for a decision, and a rule
   would have to be fixed first. A ratio above 1 only prints a warning.
@@ -49,14 +50,29 @@ NO_CHAMPION = "no previous champion"
 FAILED = "failed"
 
 
+def first_new_day(last_row: str) -> pd.Timestamp:
+    """The first day that counts for a model that learned up to the row `last_row`: two days later."""
+    # The label of a row is the mean of the NEXT day, also of its hours after 18:00. A
+    # model that learned the row of 18.12 therefore knows the mean of the whole 19.12.
+    # At 18:00 on 19.12 nobody could know that, so its forecast of that evening would
+    # not be a fair one: the first fair day is 20.12. The same rule (a forecast of day D
+    # learns only from rows up to D-2) stands in the walk-forward test
+    # (train.known_at_18) and in the live forecast (predict.publish). Until 22.12.2026
+    # the score started one day too early (found in a review on 22.12.2026, before the
+    # first weekly score was logged). The price: the day in between (19.12 here) is in
+    # no weekly score. The report of the served forecasts (served.py) has every day.
+    return pd.Timestamp(last_row) + pd.Timedelta(days=2)
+
+
 def unseen_rows(table: pd.DataFrame, last_row: str) -> tuple[pd.DataFrame, list[pd.Timestamp], list[pd.Timestamp]]:
-    """The rows after `last_row` with all features and a label; the days with a label but not all features; the days without a label."""
+    """The rows from first_new_day(last_row) on with all features and a label; the days with a label but not all features; the days without a label."""
     # A day twice in the table is stopped here, on the WHOLE table. score() below checks
     # only the rows it gets: if the copy of a day lacks its label or a feature, model_rows
     # drops the copy, and the broken table would pass unseen (review of 21.12.2026).
     if not table.index.is_unique:
         raise ValueError("a day is in the feature table more than once")
-    after = table[table.index > pd.Timestamp(last_row)]
+    first = first_new_day(last_row)
+    after = table[table.index >= first]
     # The same rows a model learns from (train.model_rows): all ten features and a label.
     # So the champion, persistence and the target baseline are scored on exactly the
     # same days, and persistence never gets a day the model could not answer.
@@ -78,7 +94,7 @@ def unseen_rows(table: pd.DataFrame, last_row: str) -> tuple[pd.DataFrame, list[
     # demanded, so a normal evening table never shows a false missing label.)
     issue = features.issue_day(table)
     due = (
-        pd.date_range(pd.Timestamp(last_row) + pd.Timedelta(days=1), issue - pd.Timedelta(days=2), freq="D")
+        pd.date_range(first, issue - pd.Timedelta(days=2), freq="D")
         if issue is not None
         else pd.DatetimeIndex([])
     )

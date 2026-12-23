@@ -612,20 +612,21 @@ def test_the_previous_champion_is_scored_on_its_new_days_on_the_weekly_run(local
     track.track(*train_on(short, monkeypatch, tmp_path))
     learned = local_mlflow.get_run(local_mlflow.get_model_version(track.MODEL_NAME, "1").run_id).data.params["last_row"]
 
-    # Week 2: seven more days, and their labels did not exist when version 1 learned.
+    # Week 2: seven more days. The first one does not count: its evening came before the
+    # end of the day whose mean version 1 had already learned (unseen.first_new_day).
     second = track.track(*train_on(long, monkeypatch, tmp_path))
 
     assert second["monitoring"] == {"status": unseen.OK, "error": None}
     run = served_run(local_mlflow)
     assert run.data.params["prev_champion_version"] == "1"
     assert run.data.params["prev_champion_last_row"] == learned
-    assert run.data.metrics["prev_champion_unseen_days"] == 7
-    assert pd.Timestamp(run.data.params["prev_champion_unseen_first"]) == pd.Timestamp(learned) + pd.Timedelta(days=1)
+    assert run.data.metrics["prev_champion_unseen_days"] == 6
+    assert pd.Timestamp(run.data.params["prev_champion_unseen_first"]) == pd.Timestamp(learned) + pd.Timedelta(days=2)
     for key in ("unseen_mae", "unseen_mae_persistence", "unseen_mae_target_baseline", "unseen_ratio_vs_persistence"):
         assert np.isfinite(run.data.metrics[f"prev_champion_{key}"])
     # The days behind the numbers, with the run.
     per_day = pd.read_csv(mlflow.artifacts.download_artifacts(run_id=run.info.run_id, artifact_path="prev_champion_unseen_days.csv"))
-    assert len(per_day) == 7
+    assert len(per_day) == 6
     # The two parts (full, water_only) are not the weekly run: no score on them.
     parts = mlflow.search_runs(experiment_names=[track.EXPERIMENT], filter_string="tags.mlflow.runName = 'full'")
     assert "params.prev_champion_version" not in parts.columns or parts["params.prev_champion_version"].isna().all()
@@ -667,7 +668,7 @@ def test_a_monitoring_score_that_fails_still_promotes_and_ends_red(local_mlflow,
 
 @pytest.mark.parametrize("method", ["log_param", "log_metric", "log_text"])
 def test_a_monitoring_write_that_fails_still_promotes_and_ends_red(local_mlflow, monkeypatch, tmp_path, method):
-    # Seven new days, so every write happens, also the file with the days (log_text):
+    # Seven more days, so every write happens, also the file with the days (log_text):
     # with the same table twice there would be no new day and no file to write.
     long = fake_lake(100, start="2024-12-01")
     track.track(*train_on(long.iloc[:-7].copy(), monkeypatch, tmp_path))
