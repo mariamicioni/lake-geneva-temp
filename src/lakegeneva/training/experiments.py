@@ -309,6 +309,20 @@ def retrain_replay(rows: pd.DataFrame, test_days: pd.DatetimeIndex, alpha: float
     return pd.DataFrame(result).T
 
 
+def enough_single_runs(rows: pd.DataFrame, single: pd.DataFrame) -> tuple[bool, str]:
+    """Are there enough 06:00 UTC runs for question 4? Yes or no, and how many days there are."""
+    # The comparison chooses alpha on the validation year and compares on the test days, so
+    # it needs days with both forecasts in both periods. After the daily download alone
+    # there are only the last 7 days. Before, question 4 then stopped the script with
+    # "alpha cannot be chosen", and the questions after it never ran (found in the deep
+    # reviews of 22.12.2026, with the commands of the README in their order).
+    part = rows[single.reindex(rows.index)[features.WEATHER_FEATURES].notna().all(axis=1)]
+    # scored_days: only the days with enough earlier rows to train a model get a forecast.
+    validation = len(train.scored_days(part, baselines.validation_days(part).index))
+    test = len(baselines.test_days(part))
+    return validation > 0 and test > 0, f"{validation} days of the validation year and {test} test days"
+
+
 def forecast_comparison(rows: pd.DataFrame, single: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Question 4: the same model with the weather features from the 06:00 UTC run instead.
 
@@ -658,10 +672,17 @@ def main() -> None:
         print(f"  skipped: {error}. Get them with ingest_weather_single.py (README, How to run).")
     else:
         single = features.single_run_weather_features(single_runs)
-        comparison, differences = forecast_comparison(rows, single)
-        print(comparison.round(3).to_string())
-        print("\n  06:00 UTC run - 48-hour-old forecast (below 0: the fresher one is better) with 95 % intervals")
-        print(differences.round(3).to_string())
+        enough, counts = enough_single_runs(rows, single)
+        if enough:
+            comparison, differences = forecast_comparison(rows, single)
+            print(comparison.round(3).to_string())
+            print("\n  06:00 UTC run - 48-hour-old forecast (below 0: the fresher one is better) with 95 % intervals")
+            print(differences.round(3).to_string())
+        else:
+            print(
+                f"  skipped: too few 06:00 UTC runs, they can be compared on {counts}. "
+                "Get all of them with ingest_weather_single.py --start 2024-08-10 (README, How to run)."
+            )
     if args.lake_point:
         print(f"\n5 Weather point: Geneva against a point on the lake ({location.LAKE_LATITUDE} N, {location.LAKE_LONGITUDE} E)")
         # One day before the first row (for the night hours of the first day) up to tomorrow.

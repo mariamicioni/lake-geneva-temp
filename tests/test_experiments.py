@@ -214,6 +214,42 @@ def test_without_the_06_utc_files_only_question_4_is_skipped(small, monkeypatch,
     assert "Chosen for the winter: " in printed
 
 
+def test_with_only_a_week_of_06_utc_files_question_4_is_skipped_too(small, monkeypatch, capsys):
+    # What a reader without a key has after the daily commands of the README: only the last
+    # 7 days of the 06:00 UTC runs. Before, question 4 stopped the script with "alpha cannot
+    # be chosen", so questions 6 and 7 were never printed (deep reviews of 22.12.2026).
+    rows = small[0]
+    last_week = rows[features.WEATHER_FEATURES].tail(7)
+    data = {"data_requested": "fake", "data_tag": "none", "data_md5": "none", "data_matches_dvc": "unknown"}
+    monkeypatch.setattr(experiments.feature_store, "load_features", lambda version, path: (rows, data))
+    monkeypatch.setattr(features, "load_single_runs", lambda folder: None)
+    monkeypatch.setattr(features, "single_run_weather_features", lambda runs: last_week)
+    monkeypatch.setattr(sys, "argv", ["experiments.py"])
+
+    experiments.main()
+
+    printed = capsys.readouterr().out
+    assert "skipped: too few 06:00 UTC runs, they can be compared on 0 days of the validation year and 7 test days" in printed
+    assert "Chosen for the winter: " in printed
+
+
+def test_question_4_needs_scored_validation_days_and_test_days(small):
+    rows, test_days = small
+    weather = rows[features.WEATHER_FEATURES]
+
+    # All days: the validation days after the first 20 rows, and every test day.
+    scored = train.scored_days(rows, baselines.validation_days(rows).index)
+    assert experiments.enough_single_runs(rows, weather) == (
+        True, f"{len(scored)} days of the validation year and {len(test_days)} test days"
+    )
+    # Validation days that no model can forecast (too few earlier rows) do not count.
+    assert experiments.enough_single_runs(rows, weather.drop(weather.index[:45])) == (
+        False, f"0 days of the validation year and {len(test_days)} test days"
+    )
+    # An archive that stops before the first test day.
+    assert experiments.enough_single_runs(rows, weather[weather.index < baselines.TEST_START])[0] is False
+
+
 def test_season_scores_each_month_and_the_winter_on_the_same_days(small):
     rows, test_days = small
     alphas = {"full": 0.1, "water_only": 0.1}
