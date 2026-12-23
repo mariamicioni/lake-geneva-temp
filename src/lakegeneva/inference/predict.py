@@ -23,6 +23,7 @@ Every evening, after the feature pipeline has stored the new data version (job
 
     python -m lakegeneva.inference.predict                        # into the bucket
     python -m lakegeneva.inference.predict --store test_run       # into test_run/forecasts and test_run/attempts
+    python -m lakegeneva.inference.predict --store test_run --allow-unproven  # the same without the bucket key (README, "How to run")
     python -m lakegeneva.inference.predict --last-chance          # the catch-up run: a delayed evening is an error
     python -m lakegeneva.inference.predict --service-day 2026-12-20  # the evening decided by the workflow
 """
@@ -43,7 +44,7 @@ Every evening, after the feature pipeline has stored the new data version (job
 # 23:59:55 (review of 19.12.2026). The file keeps "made_at_utc" (when the forecast was
 # made, just before the upload) only as a note.
 
-import argparse  # reads the options --store, --last-chance and --service-day
+import argparse  # reads the options --store, --allow-unproven, --last-chance and --service-day
 import datetime as dt  # the clock and the dates
 import json  # the forecast file
 import math  # math.isfinite: the forecast is a real number
@@ -275,8 +276,11 @@ def run_facts() -> dict:
     }
 
 
-def check_published(text: str, service: dt.date) -> dict:
-    """The forecast file of S that is already there: it must be a sound forecast of S, or ForecastError."""
+def check_published(text: str, service: dt.date, allow_unproven: bool = False) -> dict:
+    """The forecast file of S that is already there: it must be a sound forecast of S, or ForecastError.
+
+    allow_unproven: only for the files of a local test run (see publish).
+    """
     # "A file exists" is not enough to call the evening done: an empty or broken file
     # would hide a missing forecast behind a green job (review of 19.12.2026). The
     # file is never changed here (create-only): a broken one needs a person.
@@ -318,7 +322,8 @@ def check_published(text: str, service: dt.date) -> dict:
     facts = ("data_md5", "data_commit", "data_tag", "data_matches_dvc")
     if not (isinstance(data, dict) and all(isinstance(data.get(key), str) for key in facts)):
         raise broken("no data version")
-    if not feature_store.is_proven(data) or data["data_md5"] in ("", "unknown", "not a DVC version"):
+    proven = feature_store.is_proven(data) and data["data_md5"] not in ("", "unknown", "not a DVC version")
+    if not (proven or allow_unproven):
         raise broken(f"data version not proven ({data['data_md5']!r}, DVC match {data['data_matches_dvc']!r})")
     return record
 
@@ -333,6 +338,7 @@ def publish(
     facts: dict | None = None,
     service: dt.date | None = None,
     clock: Callable[[], dt.datetime] | None = None,
+    allow_unproven: bool = False,
 ) -> Result:
     """Publish the forecast of the service evening, once. Returns a Result (outcome, text, published_at).
 
@@ -343,8 +349,14 @@ def publish(
     is not given). service: the evening the workflow decided in its first job.
     last_chance: True in the morning catch-up run: a still delayed evening is then
     an error, so a missing forecast is never quiet. clock: read again just before the
-    upload, for made_at_utc (default: now()).
+    upload, for made_at_utc (default: now()). allow_unproven: only for a test run into
+    a local folder: also use a table that DVC does not prove (see main).
     """
+    # main() refuses allow_unproven for the bucket already. This second check stands in the
+    # function that writes, so that no other caller can get round the first one (review of
+    # 23.12.2026: a direct call reached a fake bucket).
+    if allow_unproven and not isinstance(store, LocalStore):
+        raise ValueError("allow_unproven works only with a local folder, never with the bucket")
     # 1. The service evening S. The workflow decides it once, in its job "ready", and
     #    hands it over: a run that started at 18:59 UTC and reached this job at 19:01
     #    would otherwise check one evening and forecast the next, and the first one
@@ -359,7 +371,7 @@ def publish(
     # (found in the reviews of 19.12.2026).
     name = file_name(service)
     if store.exists(name):
-        check_published(store.read(name), service)
+        check_published(store.read(name), service, allow_unproven)
         # Its storage time goes into this run's attempt file too: then every attempt
         # carries the real publication time (review of 20.12.2026).
         return Result(
@@ -367,7 +379,7 @@ def publish(
         )
     # 2. Only a data version that DVC proves and a commit or tag gives back, like a
     #    registered model (track.py): every forecast names exactly the data it used.
-    if not feature_store.is_proven(data):
+    if not (feature_store.is_proven(data) or allow_unproven):
         raise ForecastError(
             f"data version not proven (DVC match: {data.get('data_matches_dvc')}, "
             f"commit: {data.get('data_commit')}, tag: {data.get('data_tag')})"
@@ -466,7 +478,7 @@ def publish(
     #    tried again, and the bucket then refuses the second try).
     created = store.create(name, json.dumps(record, indent=2) + "\n")
     if created is None:
-        check_published(store.read(name), service)
+        check_published(store.read(name), service, allow_unproven)
         # With a lost answer to this run's own upload, the file IS this run's forecast:
         # its storage time is kept, so the evidence of the publication is not lost
         # (review of 20.12.2026; the report reads the forecast files' own times anyway).
@@ -554,12 +566,24 @@ def write_attempt(store: Store, name: str, record: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--store", help="a local folder instead of the bucket (a test run)")
+    parser.add_argument(
+        "--allow-unproven",
+        action="store_true",
+        help="only with --store: also use a table that DVC does not prove (rebuilt without the bucket key)",
+    )
     parser.add_argument("--last-chance", action="store_true", help="the catch-up run: a delayed evening is an error")
     # type=dt.date.fromisoformat turns "2026-12-20" into a date object.
     parser.add_argument(
         "--service-day", type=dt.date.fromisoformat, help="the service evening S, YYYY-MM-DD (default: from the clock)"
     )
     args = parser.parse_args()
+    # Somebody without the bucket key can rebuild the feature table and load the champion
+    # (both are public), but DVC cannot prove a rebuilt table. Before, this script stopped
+    # there, so nobody else could try it (deep review of 23.12.2026). The exception is for
+    # a local folder only, and the file then says "unknown" as its data version: a forecast
+    # in the bucket always names a proven one.
+    if args.allow_unproven and not args.store:
+        parser.error("--allow-unproven works only with --store, never for the bucket")
     started = now()
     # The evening is named here (not only inside publish), so that also a run that fails
     # before publish leaves its attempt file in the folder of the right evening.
@@ -583,7 +607,15 @@ def main() -> None:
         table, data = feature_store.load_features()
         readings = check_fresh.readings_before_cutoff(table, service)
         result = publish(
-            forecasts, table, data, started, last_chance=args.last_chance, champion=load_champion, facts=facts, service=service
+            forecasts,
+            table,
+            data,
+            started,
+            last_chance=args.last_chance,
+            champion=load_champion,
+            facts=facts,
+            service=service,
+            allow_unproven=args.allow_unproven,
         )
     except ForecastError as problem:
         log(Result("error", str(problem)))

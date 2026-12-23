@@ -239,6 +239,66 @@ def test_an_unproven_data_version_publishes_nothing(local_mlflow, tmp_path):
     assert not store.exists("2024-12-20.json")
 
 
+def test_a_test_run_may_use_a_table_rebuilt_without_the_key(local_mlflow, tmp_path, monkeypatch, capsys):
+    # What feature_store.data_version() says about a table that was rebuilt from the public
+    # APIs in a fresh clone: DVC's list of files is not there, so nothing is proven.
+    unknown = {key: "unknown" for key in ("data_md5", "data_commit", "data_tag", "data_matches_dvc")}
+    table = lake("2024-12-20")
+    register(table, "policy")
+    monkeypatch.setattr(feature_store, "load_features", lambda: (table, unknown | {"features_md5": "f" * 32}))
+
+    # Without the option it stays an error, also in a local folder.
+    with pytest.raises(SystemExit) as stop:
+        command(tmp_path / "strict", monkeypatch, evening("2024-12-20"))
+    assert stop.value.code == 1
+    assert "data version not proven" in capsys.readouterr().out
+    assert not (tmp_path / "strict" / "forecasts").exists()
+
+    # With it, the forecast is made, and the file says openly that its data is not proven.
+    folder = tmp_path / "test_run"
+    command(folder, monkeypatch, evening("2024-12-20"), "--allow-unproven")
+    record = read(predict.LocalStore(folder / "forecasts"), "2024-12-20")
+    assert record["data"] == unknown | {"features_md5": "f" * 32}
+    # The same command once more: the file is already there and stays.
+    command(folder, monkeypatch, evening("2024-12-20", hour=20), "--allow-unproven")
+    assert "is already published" in capsys.readouterr().out
+    assert read(predict.LocalStore(folder / "forecasts"), "2024-12-20") == record
+    # The strict check, which the monitoring uses too, does not accept this file.
+    with pytest.raises(predict.ForecastError, match="data version not proven"):
+        predict.check_published(json.dumps(record), dt.date(2024, 12, 20))
+
+
+def test_a_forecast_for_the_bucket_always_needs_a_proven_table(monkeypatch, capsys):
+    # The option without --store stops before the bucket is opened or a table is read.
+    def forbidden(*args: object, **options: object) -> None:
+        raise AssertionError("must not be reached")
+
+    monkeypatch.setattr(predict, "BucketStore", forbidden)
+    monkeypatch.setattr(feature_store, "load_features", forbidden)
+    monkeypatch.setattr(sys, "argv", ["predict", "--allow-unproven"])
+    with pytest.raises(SystemExit) as stop:
+        predict.main()
+    assert stop.value.code == 2
+    assert "works only with --store" in capsys.readouterr().err
+
+
+def test_publish_itself_never_writes_an_unproven_forecast_into_the_bucket():
+    # The same rule without the command line: publish() stops before it asks the bucket anything.
+    client = FakeClient()
+    unknown = {key: "unknown" for key in ("data_md5", "data_commit", "data_tag", "data_matches_dvc")}
+
+    with pytest.raises(ValueError, match="only with a local folder"):
+        run(
+            predict.BucketStore(client=client),
+            lake("2024-12-20"),
+            evening("2024-12-20"),
+            data=unknown,
+            champion=lambda: champion_with(0.1),
+            allow_unproven=True,
+        )
+    assert (client.objects, client.calls) == ({}, [])
+
+
 def test_a_champion_that_learned_after_d_minus_2_publishes_nothing(local_mlflow, tmp_path):
     # Issue day 20.12 may use rows up to 18.12. A champion trained on rows up to 19.12
     # (a retrain after the evening) knows the mean of 20.12: refused.
