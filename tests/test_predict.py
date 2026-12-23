@@ -251,6 +251,63 @@ def test_a_champion_that_learned_after_d_minus_2_publishes_nothing(local_mlflow,
     assert not store.exists("2024-12-20.json")
 
 
+class SameChange:
+    """A model that predicts the same change on every day: a broken one if the change is large."""
+
+    # The names of its input columns, as scikit-learn keeps them (forecasting.input_columns).
+    feature_names_in_ = np.array(train.FEATURES_FULL)
+
+    def __init__(self, change: float) -> None:
+        self.change = change
+
+    def predict(self, x: pd.DataFrame, /) -> np.ndarray:
+        return np.full(len(x), self.change)
+
+
+def champion_with(change: float) -> dict:
+    """What predict.load_champion returns, with a model that always predicts `change`."""
+    return {"name": track.MODEL_NAME, "version": "3", "run_id": "r", "last_row": "2024-12-18", "model": SameChange(change)}
+
+
+@pytest.mark.parametrize("change", [100.0, -20.0, 5.31, -5.31])
+def test_a_forecast_too_far_from_the_last_reading_is_not_published(tmp_path, change):
+    # The case of the deep reviews of 22.12.2026: a model that adds 100 degC. Before, the
+    # only check was "a real number", and the wrong file would have stayed for good.
+    table = lake("2024-12-20")
+    store = predict.LocalStore(tmp_path)
+
+    with pytest.raises(predict.ForecastError, match="v3 forecasts .* so it is not published"):
+        run(store, table, evening("2024-12-20"), champion=lambda: champion_with(change))
+    assert not store.exists("2024-12-20.json")
+
+
+@pytest.mark.parametrize("last_reading, change", [(4.6, -5.0), (33.0, 3.0)])
+def test_a_forecast_below_0_or_above_35_degrees_is_not_published(tmp_path, last_reading, change):
+    # Both are near enough to the last reading, so only the limits of the water itself stop
+    # them (the two examples of the review of 23.12.2026: -0.40 and 36 degC).
+    table = lake("2024-12-20")
+    table.loc["2024-12-20", "water_last"] = last_reading
+    store = predict.LocalStore(tmp_path)
+
+    with pytest.raises(predict.ForecastError, match="outside 0 to 35 degC"):
+        run(store, table, evening("2024-12-20"), champion=lambda: champion_with(change))
+    assert not store.exists("2024-12-20.json")
+
+
+@pytest.mark.parametrize("change", [0.92, 5.3, -5.3])
+def test_a_large_change_that_was_really_seen_is_published(tmp_path, change):
+    # 0.92 degC is the largest change of the walk-forward test. The limit itself (5.30) is
+    # the largest real change before the test period, so it must stay possible.
+    table = lake("2024-12-20")
+    store = predict.LocalStore(tmp_path)
+
+    outcome, text, _ = run(store, table, evening("2024-12-20"), champion=lambda: champion_with(change))
+
+    assert outcome == "published", text
+    record = read(store, "2024-12-20")
+    assert record["forecast_degC"] - record["persistence_degC"] == pytest.approx(change)
+
+
 def test_no_forecast_for_a_day_that_is_already_over(local_mlflow, tmp_path):
     # An evening handed over by the workflow, but the run reaches the upload only after
     # the forecast day has ended (midnight Swiss time = 23:00 UTC in winter).

@@ -115,7 +115,8 @@ MAX_SHADOW_DIFFERENCE = 0.3
 # 29.06.2024). It is fixed here as a number: taken from all training rows, it would come
 # from a test-day label (8.29 degC on 06.07.2025), so a test day would set the limit
 # (found in the review of 17.11.2026). A bigger predicted change is a sign of a broken
-# model, not a proof.
+# model, not a proof. The live forecast has the same limit: inference/predict.py publishes
+# no forecast that is further away from the last reading.
 MAX_CHANGE = 5.304583
 # G3 and G4 look at the newest rows that have all features (with or without a label).
 NEWEST_DAYS = 7

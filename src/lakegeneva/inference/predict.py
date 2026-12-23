@@ -12,7 +12,9 @@ Every evening, after the feature pipeline has stored the new data version (job
      inputs for tomorrow are not there yet, so nothing is published,
   4. loads the champion from the MLflow registry by its version number,
   5. forecasts tomorrow's mean (S+1) with the same function as the walk-forward test
-     and the gate (forecasting.temperature_for_rows),
+     and the gate (forecasting.temperature_for_rows), and stops if the forecast is not
+     plausible (outside 0 to 35 degC, or more than settings.MAX_CHANGE away from the last
+     reading),
   6. writes one file into the bucket, gs://lake-geneva-temp-data/forecasts/<S>.json,
      that can be created but never replaced. The bucket's own creation time of the
      file is the publication time; the promise is "before midnight" (PROMISE below),
@@ -55,6 +57,7 @@ from zoneinfo import ZoneInfo  # the Swiss clock: when the forecast day is over
 import pandas as pd  # the feature table
 
 from lakegeneva.common import baselines, feature_store, features, forecasting, winter_policy  # shared definitions
+from lakegeneva.common.settings import MAX_CHANGE  # the limit of gate check G4, here for every single forecast
 from lakegeneva.features import check_fresh  # the issue-day rule of the feature pipeline
 from lakegeneva.training import track, train  # the registered model's name and alias; the winter part's name
 
@@ -399,6 +402,28 @@ def publish(
     forecast = float(forecasting.temperature_for_rows(model["model"], row).iloc[0])
     if not math.isfinite(forecast):
         raise ForecastError(f"the forecast is not a number ({forecast})")
+    # A forecast that is not plausible is not published, because the file could never be
+    # replaced (deep reviews of 22.12.2026: a test model that was 100 degC too high got
+    # its forecast stored). Two limits:
+    # (a) 0 to 35 degC, the limits of the water readings (features.PLAUSIBLE_WATER). Without
+    #     them, a broken model could publish -0.40 degC in winter or 36 degC in summer: both
+    #     can be near enough to the last reading for (b) (review of 23.12.2026).
+    # (b) Not more than MAX_CHANGE away from the last reading, the limit of gate check G4.
+    #     G4 looks at the newest 7 days, once, before a promotion. This check looks at every
+    #     forecast, so also after a promotion by hand, and in March, when the summer part of
+    #     the winter policy answers for the first time.
+    # (b) is a safety limit for the model, not a law of nature: on 4 of the 677 test days the
+    # lake itself changed more (8.29 degC on 06.07.2025). The model never comes near it: the
+    # largest change it forecast in the walk-forward test is 0.92 degC (697 days from
+    # 21.01.2025 on).
+    persistence = float(baselines.persistence(row).iloc[0])
+    low, high = features.PLAUSIBLE_WATER["water_temp_c"]
+    if not low <= forecast <= high or abs(forecast - persistence) > MAX_CHANGE:
+        raise ForecastError(
+            f"the champion v{model['version']} forecasts {forecast:.2f} degC (last reading: {persistence:.2f} degC). That is "
+            f"outside {low} to {high} degC or more than {MAX_CHANGE:.2f} degC away from the last reading, so it is not published. "
+            f"If the model is broken, bring an older version back with the workflow 'Promote by hand'"
+        )
     # The clock again, now that the champion is loaded and the forecast made: the
     # upload follows right after. A forecast for a day that is already over is not a
     # forecast (with a service evening from the workflow, a very late run could reach it).
@@ -412,7 +437,7 @@ def publish(
         "forecast_degC": forecast,
         # The two free forecasts, frozen NOW: if BAFU corrects a reading later, the
         # comparison of this forecast stays the same (a review on 19.12.2026 asked for it).
-        "persistence_degC": float(baselines.persistence(row).iloc[0]),
+        "persistence_degC": persistence,
         "target_baseline_degC": float(baselines.target_baseline(row).iloc[0]),
         "model": {
             "name": model["name"],
