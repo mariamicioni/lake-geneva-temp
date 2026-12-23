@@ -28,6 +28,7 @@ from lakegeneva.common.settings import (
     BLOCK_DAYS,
     MIN_DAYS_BOOTSTRAP,
     N_RESAMPLES,
+    OCT_JAN_MONTHS,
     SEED,
     TARGET_GAIN,
     TEST_END,
@@ -176,7 +177,7 @@ def report(table: pd.DataFrame) -> pd.DataFrame:
     water_only = table[features.WATER_FEATURES + [features.LABEL]].notna().all(axis=1)
     # October to January, by the day that is forecast (tomorrow), as in the proposal.
     forecast_month = (table.index + pd.Timedelta(days=1)).month
-    oct_jan = pd.Series(forecast_month.isin([10, 11, 12, 1]), index=table.index)
+    oct_jan = pd.Series(forecast_month.isin(OCT_JAN_MONTHS), index=table.index)
     big = big_change_days(table)
     # The days on which the target baseline was chosen (see TREND_FACTOR).
     validation = pd.Series(table.index.isin(validation_days(table).index), index=table.index)

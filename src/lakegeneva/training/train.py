@@ -39,9 +39,10 @@ from sklearn.preprocessing import StandardScaler  # every feature to mean 0, spr
 # answer (a change) to the forecast (a temperature), and the winter policy.
 from lakegeneva.common import baselines, feature_store, features, forecasting, winter_policy
 
-# The penalty strengths to try and the smallest training set, from the one file for all
-# settings (MS3 editorial point E2). Each number is explained there.
-from lakegeneva.common.settings import ALPHAS, MIN_TRAIN_ROWS
+# The penalty strengths to try, the smallest training set and the months of the winter
+# window, from the one file for all settings (MS3 editorial point E2). Each number is
+# explained there.
+from lakegeneva.common.settings import ALPHAS, MIN_TRAIN_ROWS, OCT_JAN_MONTHS
 
 # --- The models ----------------------------------------------------------------
 # The two models: all ten features, and only the five water features (review point
@@ -221,7 +222,7 @@ def evaluate(rows: pd.DataFrame, forecast: pd.Series) -> pd.DataFrame:
     windows = {
         "test, all year": in_test,
         "test, change > 0.8": in_test & baselines.big_change_days(part).to_numpy(),
-        "test, Oct-Jan": in_test & forecast_month.isin([10, 11, 12, 1]),
+        "test, Oct-Jan": in_test & forecast_month.isin(OCT_JAN_MONTHS),
         baselines.AFTER_TEST: ~in_test,
     }
     result = []

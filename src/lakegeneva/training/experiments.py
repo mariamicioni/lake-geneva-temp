@@ -47,7 +47,7 @@ import numpy as np  # median of the measured times; np.ones for the "all test da
 import pandas as pd  # the daily feature table
 
 from lakegeneva.common import baselines, feature_store, features, location  # the baselines and column names; the read path; the lake point
-from lakegeneva.common.settings import MAX_MAE_INCREASE  # gate check G2; also the tolerance of the winter rule
+from lakegeneva.common.settings import MAX_MAE_INCREASE, OCT_JAN_MONTHS  # G2 of the gate, also the winter rule; the window Oct-Jan
 from lakegeneva.features import ingest_weather_runs  # the 48-hour-old forecast, here at the lake point (question 5)
 from lakegeneva.training import train  # the model and the walk-forward test
 
@@ -114,7 +114,7 @@ WINTER_TOLERANCE = MAX_MAE_INCREASE
 # days are too few for an interval rule). The test days are only reported.
 
 
-def forecast_month_in(days: pd.DatetimeIndex, months: list[int]) -> np.ndarray:
+def forecast_month_in(days: pd.DatetimeIndex, months: Iterable[int]) -> np.ndarray:
     """Yes/no for each issue day: is the day that is forecast (the next day) in one of `months`?"""
     # By the day that is forecast, as the Oct-Jan window of train.py: the forecast made
     # on 31 January is for 1 February.
@@ -133,7 +133,7 @@ def scores(rows: pd.DataFrame, forecast: pd.Series, days: Iterable[pd.Timestamp]
     big = baselines.big_change_days(rows.loc[forecast.index])
     # October to January too: the README table shows it for every rung since the
     # review of 30.11.2026 (before, only MLflow had the model's number).
-    oct_jan = forecast_month_in(forecast.index, [10, 11, 12, 1])
+    oct_jan = forecast_month_in(forecast.index, OCT_JAN_MONTHS)
     return {
         "test MAE": train.mae(rows, forecast),
         "change > 0.8 MAE": train.mae(rows, forecast[big.to_numpy()]),
@@ -147,7 +147,7 @@ def windows_of(part: pd.DataFrame) -> dict:
         "all test days": np.ones(len(part), dtype=bool),
         "change > 0.8": baselines.big_change_days(part).to_numpy(),
         # October to January by the day that is forecast (tomorrow), as in train.py.
-        "Oct-Jan": forecast_month_in(part.index, [10, 11, 12, 1]),
+        "Oct-Jan": forecast_month_in(part.index, OCT_JAN_MONTHS),
     }
 
 

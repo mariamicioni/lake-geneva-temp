@@ -43,6 +43,10 @@ TEST_START = pd.Timestamp("2025-01-21")
 # are a series of their own: they are shown with the same measures, but no target is
 # judged on them.
 TEST_END = pd.Timestamp("2026-11-28")
+# October to January: the winter window that is reported next to the target, by the month
+# of the day that is forecast (as in the proposal; it decides nothing). Not the same as
+# the three months of the winter model, December to February: winter_policy.py.
+OCT_JAN_MONTHS = (10, 11, 12, 1)
 
 # --- The target -----------------------------------------------------------------
 # Days on which tomorrow's mean differs by more than 0.8 °C from the last

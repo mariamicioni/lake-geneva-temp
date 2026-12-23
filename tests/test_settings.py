@@ -17,6 +17,7 @@ VALUES = {
     "VALIDATION_START": pd.Timestamp("2024-01-21"),
     "TEST_START": pd.Timestamp("2025-01-21"),
     "TEST_END": pd.Timestamp("2026-11-28"),
+    "OCT_JAN_MONTHS": (10, 11, 12, 1),
     "BIG_CHANGE": 0.8,
     "TARGET_GAIN": 0.20,
     "TREND_FACTOR": -0.075,
@@ -80,6 +81,16 @@ def test_a_script_has_no_number_of_its_own(script):
     assert own == []
 
 
+@pytest.mark.parametrize("script", [baselines, train, experiments], ids=["baselines", "train", "experiments"])
+def test_the_months_october_to_january_are_written_only_in_the_settings(script):
+    # They stood in four places before (deep reviews of 22.12.2026). The test above cannot see
+    # them, because they were written inside functions and not at the top of a file.
+    code = ast.parse(Path(script.__file__).read_text(encoding="utf-8"))
+    lists = [part for part in ast.walk(code) if isinstance(part, (ast.List, ast.Tuple, ast.Set))]
+    numbers = [{item.value for item in part.elts if isinstance(item, ast.Constant)} for part in lists]
+    assert set(settings.OCT_JAN_MONTHS) not in numbers
+
+
 def test_every_setting_is_used_and_is_the_same_everywhere():
     # Each setting is imported by at least one of the three scripts (no number that nobody
     # reads), and a script that has the name has this value and not another one.
@@ -89,3 +100,4 @@ def test_every_setting_is_used_and_is_the_same_everywhere():
         assert all(getattr(script, name) is getattr(settings, name) for script in users), name
     # The rule that chose the winter model has the tolerance of gate check G2.
     assert experiments.WINTER_TOLERANCE is settings.MAX_MAE_INCREASE
+    assert experiments.OCT_JAN_MONTHS is settings.OCT_JAN_MONTHS
