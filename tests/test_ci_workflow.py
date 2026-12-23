@@ -124,6 +124,13 @@ def test_every_job_uses_the_same_fixed_uv_version():
     assert re.fullmatch(r"\d+\.\d+\.\d+", str(versions.pop()))
 
 
+def test_the_tools_that_build_our_package_have_fixed_versions():
+    # They are not in uv.lock, and every live run builds the package (review of 23.12.2026).
+    build = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["build-system"]
+    assert any(tool.startswith("hatchling==") for tool in build["requires"])
+    assert [tool for tool in build["requires"] if not re.fullmatch(r"[a-z-]+==\d+(\.\d+)+", tool)] == []
+
+
 def test_dvc_and_the_packages_below_it_are_fixed_in_every_job():
     # "dvc==3.67.1" alone fixes only DVC itself. --exclude-newer also fixes the packages
     # below it, with a full time stamp in UTC (a plain date depends on the clock of the

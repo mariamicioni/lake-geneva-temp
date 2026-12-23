@@ -198,8 +198,8 @@ jobs:
 
       # 3. DVC as a separate tool (like in the course), with a fixed version. The packages
       #    below it (more than 100) are not in uv.lock. --exclude-newer fixes them too: uv
-      #    takes no package that is newer than this moment, so every run installs the same
-      #    ones. Why: in January 2026 a new release of one small package (pathspec 1.0)
+      #    takes no package that is newer than this moment, so a new release can no longer
+      #    change this step. Why: in January 2026 a new release of one small package (pathspec 1.0)
       #    broke DVC, although nobody had changed DVC itself (DVC issue 10950; review of
       #    22.12.2026). The same line stands in all jobs and in retrain.yml.
       - name: Install DVC
