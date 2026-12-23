@@ -12,6 +12,8 @@ It shows three things, all read from the files the pipelines wrote (app/reader.p
 # st.cache_data) [19] and Vega-Altair 6.4 (the chart) [20], see README.md.
 
 import datetime as dt  # dates and times
+import os  # APP_VERSION: the Git commit inside the image of the page
+from collections import Counter  # how many days each model version made
 
 import altair as alt  # the chart (Streamlit brings this package)
 import pandas as pd  # the tables behind the chart and the table view
@@ -36,11 +38,17 @@ CACHE_SECONDS = 300
 
 
 @st.cache_data(ttl=CACHE_SECONDS, show_spinner="Reading the newest forecast ...")
-def load() -> tuple[list[reader.Forecast], list[str], reader.Report | None]:
-    """The forecasts, the names of broken files and the report. An error is not cached: the next visit tries again."""
-    files = reader.open_files()
-    forecasts, broken = reader.read_forecasts(files)
-    return forecasts, broken, reader.read_report(files)
+def load_forecasts() -> tuple[list[reader.Forecast], list[str]]:
+    """The forecasts and the names of broken files. An error is not cached: the next visit tries again."""
+    return reader.read_forecasts(reader.open_files())
+
+
+# Read apart from the forecasts. In the first version both were read together, so a report
+# that could not be opened also hid the forecast (deep reviews of 22.12.2026).
+@st.cache_data(ttl=CACHE_SECONDS, show_spinner=False)
+def load_report() -> reader.Report | None:
+    """The monitoring report. An error is not cached here either."""
+    return reader.read_report(reader.open_files())
 
 
 def long_day(day: dt.date) -> str:
@@ -108,21 +116,50 @@ def chart(data: pd.DataFrame) -> alt.LayerChart:
     return alt.layer(line, dots, points, touch).properties(height=320)
 
 
-def day_table(report: reader.Report) -> pd.DataFrame:
-    """The days of the live window as a table, newest first: forecast, measured, and both errors."""
-    days = pd.DataFrame(report.days, columns=["target_day", "status", "forecast", "persistence", "label"])
+def day_table(report: reader.Report, forecasts: list[reader.Forecast]) -> pd.DataFrame:
+    """One line per forecast day, newest first: the days of the report, and the newer ones that still wait."""
+    # The report ends with the newest day that can have a real mean. The forecasts after it
+    # are published too. Without them, a forecast left the headline in the evening and came
+    # into this table only a day later (deep review of 23.12.2026).
+    newest = max((day["target_day"] for day in report.days), default=dt.date.min)
+    waiting = [
+        {
+            "target_day": forecast.target_day,
+            "status": "waiting",
+            "model_version": forecast.model_version,
+            "forecast": forecast.forecast,
+            "persistence": forecast.last_reading,
+            "label": None,
+        }
+        for forecast in forecasts
+        if forecast.target_day > newest
+    ]
+    names = ["target_day", "status", "model_version", "forecast", "persistence", "label"]
+    days = pd.DataFrame([*report.days, *waiting], columns=names)
     # astype(float): a day without a value (None) becomes an empty number.
     days = days.astype({"forecast": float, "persistence": float, "label": float})
     return pd.DataFrame(
         {
             "Day": days["target_day"],
-            "Forecast (°C)": days["forecast"],
-            "Measured (°C)": days["label"],
-            "Error of the model (°C)": (days["forecast"] - days["label"]).abs(),
-            "Error of persistence (°C)": (days["persistence"] - days["label"]).abs(),
+            # In front, because the last columns can be out of sight. The first two days were
+            # still made by version 8, without the winter model.
+            "Model version": days["model_version"],
+            "Forecast": days["forecast"],
+            "Persistence": days["persistence"],
+            "Measured": days["label"],
+            "Model error": (days["forecast"] - days["label"]).abs(),
+            "Persistence error": (days["persistence"] - days["label"]).abs(),
             "Status": days["status"],
         }
     ).sort_values("Day", ascending=False)
+
+
+def made_by(report: reader.Report) -> str:
+    """Which model versions made the scored forecasts, for example "version 8 (2 days), version 9 (1 day)"."""
+    # The mean error can come from more than one model: without this, a visitor would think
+    # that the version in the headline made all of it (deep reviews of 22.12.2026).
+    counts = Counter(day["model_version"] for day in report.days if day["forecast"] is not None and day["label"] is not None)
+    return ", ".join(f"version {version} ({days} {'day' if days == 1 else 'days'})" for version, days in counts.items())
 
 
 def show_forecast(forecast: reader.Forecast, time: dt.datetime) -> None:
@@ -147,7 +184,8 @@ def show_forecast(forecast: reader.Forecast, time: dt.datetime) -> None:
     if forecast.target_day < today:
         st.warning("There is no newer forecast. The evening job did not publish one, so this number is for a day that is over.")
     elif forecast.target_day == today:
-        st.info("The forecast for tomorrow comes this evening: usually soon after 20:00, at the latest before midnight.")
+        # "The goal": a late evening is possible, and the page must not promise more than that.
+        st.info("The forecast for tomorrow comes this evening, usually soon after 20:00. The goal is before midnight.")
 
 
 def show_monitoring(report: reader.Report, time: dt.datetime) -> None:
@@ -157,7 +195,8 @@ def show_monitoring(report: reader.Report, time: dt.datetime) -> None:
         st.warning(f"These numbers are not up to date (last report: {made:%d.%m.%Y at %H:%M}, newest data: {report.newest_data}).")
     model, persistence = report.mae_model, report.mae_persistence
     columns = st.columns(3)
-    # border=True: three tiles of the same height, side by side (below each other on a phone).
+    # border=True: three tiles of the same height, side by side (below each other on a
+    # phone). What a number means stands right under its tile.
     columns[0].metric("Mean error of the forecasts", "no day yet" if model is None else f"{model:.2f} °C", border=True)
     columns[1].metric("Mean error of persistence", "no day yet" if persistence is None else f"{persistence:.2f} °C", border=True)
     # The window is named on the tile. It is not the one of the promise count A1 in
@@ -166,17 +205,27 @@ def show_monitoring(report: reader.Report, time: dt.datetime) -> None:
     since = f"since {report.first_evening:%d.%m.%Y}" if report.first_evening else "so far"
     columns[2].metric(f"On time {since}", f"{report.on_time} of {report.counted}", border=True)
     scored = report.scored
-    st.caption(
-        "Mean absolute error (MAE) of the last 14 forecast days, both on the same days. "
-        f"Days with a measured temperature: {scored} of {len(report.days)}. "
-        'Persistence is the simplest forecast: "tomorrow will be like the last reading before 18:00". '
-        "The model is useful only if its error is smaller. "
-        "On time: evenings with a forecast before midnight, whoever started the run, at most the last 14. "
+    # "With a forecast and a measured temperature": a day whose forecast is missing is not
+    # scored either, and it must not look like a day without a measurement. A late forecast
+    # counts in the error like one that came on time.
+    columns[0].caption(
+        "Mean absolute error (MAE) of the last 14 forecast days. "
+        f"Days with a forecast and a measured temperature: {scored} of {len(report.days)}"
+        f"{', made by model ' + made_by(report) if scored else ''}. Late forecasts count too."
+    )
+    columns[1].caption(
+        'On the same days. Persistence is the simplest forecast: "tomorrow will be like the last reading before 18:00". '
+        "The model is useful only if its error is smaller."
+    )
+    columns[2].caption(
+        "Evenings with a forecast before midnight, whoever started the run, at most the last 14. "
         f"The scheduler in Google Cloud (running since 21.12.2026) published {report.by_scheduler} of the {report.on_time} on time."
     )
-    # Said openly while it is true: the first forecast was published on 19.12.2026.
+    # Said openly while it is true: the first forecast was published on 19.12.2026. "Could be
+    # scored", and not "have a measured temperature": a day can have a measurement and no
+    # forecast (review of 23.12.2026).
     if scored < 14:
-        st.info(f"Only {scored} {'day has' if scored == 1 else 'days have'} a measured temperature so far. That is too few to judge the model.")
+        st.info(f"Only {scored} forecast {'day' if scored == 1 else 'days'} could be scored so far. That is too few to judge the model.")
 
 
 def main() -> None:
@@ -184,11 +233,16 @@ def main() -> None:
     st.title("Lake Geneva water temperature")
     st.write("A forecast every evening for the next day at Geneva, where the lake flows into the Rhône (BAFU station 2606). For swimmers and paddlers.")
     try:
-        forecasts, broken, report = load()
+        forecasts, broken = load_forecasts()
     except Exception as problem:  # the bucket does not answer: a clear sentence instead of an error page
         print(f"cannot read the files: {type(problem).__name__}: {problem}", flush=True)
         st.error("The forecasts cannot be read at the moment. Please try again in a few minutes.")
         return
+    try:
+        report = load_report()
+    except Exception as problem:  # only the report cannot be opened: the forecast is still shown
+        print(f"cannot read the report: {type(problem).__name__}: {problem}", flush=True)
+        report = None
     time = reader.now()
     if forecasts:
         show_forecast(forecasts[-1], time)
@@ -201,24 +255,35 @@ def main() -> None:
     if len(data):
         st.subheader("The last 30 days")
         st.altair_chart(chart(data), width="stretch")
-        st.caption("Mean temperature of each day. Each forecast was published on the evening before its day. A gap means too few measurements.")
+        # Not "published on the evening before": that would be wrong for a late forecast. What
+        # is always true is which data it knew.
+        st.caption("Mean temperature of each day. Each forecast knows only the data from before 18:00 on the day before. A gap means too few measurements.")
 
     st.subheader("How good are the forecasts?")
     if report is None:
         st.warning("The report about the last forecasts is not available at the moment.")
     else:
         show_monitoring(report, time)
-        table = day_table(report)
+        table = day_table(report, forecasts)
         if len(table):
             # The same numbers as text, for screen readers and for checking.
-            with st.expander("The last 14 forecast days as a table"):
-                formats = {name: st.column_config.NumberColumn(format="%.2f") for name in table.columns if "°C" in name}
-                st.dataframe(table, hide_index=True, column_config=formats | {"Day": st.column_config.DateColumn(format="DD.MM.YYYY")})
+            with st.expander("The last forecast days as a table"):
+                formats = {name: st.column_config.NumberColumn(format="%.2f") for name in table.select_dtypes("number")}
+                formats["Day"] = st.column_config.DateColumn(format="DD.MM.YYYY")
+                st.dataframe(table, hide_index=True, column_config=formats, placeholder="–")
+                st.caption(
+                    "All temperatures and errors in °C. The measured mean of a day usually comes with the run on the evening after it. "
+                    'Until then the day is "waiting" and does not count in the errors.'
+                )
 
     st.divider()
+    # The commit inside the image (Dockerfile.app): it says which code is online, and the
+    # link shows exactly this code. On a laptop there is none.
+    version = os.environ.get("APP_VERSION", "dev")
+    code = f"[Code]({REPOSITORY})" if version == "dev" else f"[Code of this page: {version[:7]}]({REPOSITORY}/tree/{version})"
     st.caption(
         "Student project (MLOps HS26, Lucerne University of Applied Sciences and Arts). Not an official forecast: do not use it for "
-        f"decisions about safety. [Code]({REPOSITORY}) · [Models and experiments]({MLFLOW}) · Water data: Federal Office for the "
+        f"decisions about safety. {code} · [Models and experiments]({MLFLOW}) · Water data: Federal Office for the "
         "Environment (BAFU) · Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0)"
     )
 

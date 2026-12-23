@@ -65,6 +65,12 @@ def test_the_page_reads_the_file_that_the_inference_job_writes():
     assert forecast.published == STORED
 
 
+def test_a_data_version_without_a_tag_is_named_by_its_commit():
+    record = json.loads(published_file("2024-12-21"))
+    record["data"] |= {"data_tag": "none", "data_commit": "3a941d4b82e8d0a7aacc83b15e9bc5b598843fcf"}
+    assert reader.parse_forecast(json.dumps(record), STORED).data_tag == "commit 3a941d4"
+
+
 def test_the_page_starts_without_the_packages_of_the_pipelines():
     # The image of the page has no MLflow and no scikit-learn. A new process, because in
     # this one the other tests have loaded both already.

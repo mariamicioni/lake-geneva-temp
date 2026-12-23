@@ -101,8 +101,28 @@ def test_after_midnight_the_same_forecast_is_for_today(evening):
     app = evening(dt.datetime(2026, 12, 22, 9, 0, tzinfo=SWISS))
 
     assert app.metric[0].label == "Today, Tuesday, 22 December 2026"
-    assert "The forecast for tomorrow comes this evening" in texts(app.info)
+    # A goal, not a promise: a late evening is possible.
+    assert "The forecast for tomorrow comes this evening, usually soon after 20:00. The goal is before midnight." in texts(app.info)
     assert not app.warning
+
+
+def test_nothing_on_the_page_is_wrong_when_a_forecast_was_late_or_missing(evening):
+    # The forecast of 21.12 came only the next morning, and the one of 22.12 never came
+    # (deep reviews of 22.12.2026: the page still said that each forecast was published on
+    # the evening before its day, and counted the missing one as a day without a measurement).
+    write_forecast(evening.folder, "2026-12-21", dt.datetime(2026, 12, 22, 6, 20, tzinfo=SWISS))
+    labels = {"2026-12-19": 8.64, "2026-12-20": 8.50, "2026-12-21": 8.40, "2026-12-22": 8.30}
+    write_report(evening.folder, dt.datetime(2026, 12, 24, 20, 16, tzinfo=SWISS), labels, "2026-12-24")
+
+    app = evening(dt.datetime(2026, 12, 24, 21, 0, tzinfo=SWISS))
+
+    captions = texts(app.caption)
+    assert "Each forecast knows only the data from before 18:00 on the day before" in captions
+    assert "evening before its day" not in captions
+    # Four days have a measured mean, three of them have a forecast. The late one counts.
+    assert "Days with a forecast and a measured temperature: 3 of 4" in captions and "Late forecasts count too" in captions
+    assert "Only 3 forecast days could be scored so far" in texts(app.info)
+    assert metrics(app)["On time since 19.12.2026"] == "2 of 5"
 
 
 def test_an_old_forecast_is_never_shown_as_a_current_one(evening):
@@ -126,8 +146,12 @@ def test_the_errors_and_the_punctuality_come_from_the_report(evening):
     # number is not the promise count A1 (review of 22.12.2026).
     assert shown["On time since 19.12.2026"] == "3 of 3"
     assert "The scheduler in Google Cloud (running since 21.12.2026) published 3 of the 3 on time" in texts(app.caption)
-    assert "Days with a measured temperature: 1 of 1" in texts(app.caption)
-    assert "Only 1 day has a measured temperature so far" in texts(app.info)
+    # Which model version made the scored days: the mean error can come from more than one.
+    assert "Days with a forecast and a measured temperature: 1 of 1, made by model version 9 (1 day)" in texts(app.caption)
+    assert "Only 1 forecast day could be scored so far" in texts(app.info)
+    # The table shows all three published forecasts, also the two that do not count yet.
+    assert app.dataframe[0].value["Status"].tolist() == ["waiting", "waiting", served.SCORED]
+    assert 'Until then the day is "waiting" and does not count in the errors' in texts(app.caption)
 
 
 def test_the_chart_puts_each_mean_and_each_forecast_at_its_own_day(evening):
@@ -191,18 +215,24 @@ def test_the_chart_can_be_empty_or_without_a_report(evening):
     assert set(page.chart_data(forecasts, None)["series"]) == {page.FORECAST}
 
 
-def test_the_table_has_both_errors_and_the_newest_day_first(evening):
+def test_the_table_has_both_errors_and_every_published_forecast_the_newest_first(evening):
     write_forecast(evening.folder, "2026-12-22", dt.datetime(2026, 12, 22, 20, 15, tzinfo=SWISS))
     write_report(evening.folder, dt.datetime(2026, 12, 22, 21, 0, tzinfo=SWISS), {"2026-12-19": 8.64}, "2026-12-22")
 
-    table = page.day_table(reader.read_report(reader.Folder(evening.folder)))
+    files = reader.Folder(evening.folder)
+    table = page.day_table(reader.read_report(files), reader.read_forecasts(files)[0])
 
-    # 21.12 should have a mean by now and has none: it stays visible, with empty errors.
-    assert [day.isoformat() for day in table["Day"]] == ["2026-12-21", "2026-12-20"]
-    assert table["Status"].tolist() == [served.NO_LABEL, served.SCORED]
-    assert table["Error of the model (°C)"].isna().tolist() == [True, False]
-    assert table["Error of the model (°C)"].iloc[1] == pytest.approx(0.24)
-    assert table["Error of persistence (°C)"].iloc[1] == pytest.approx(0.06)
+    # 23.12 and 22.12 are published, but not over yet at the last data: waiting. 21.12
+    # should have a mean by now and has none: it stays visible too. Each day only once.
+    assert [day.isoformat() for day in table["Day"]] == ["2026-12-23", "2026-12-22", "2026-12-21", "2026-12-20"]
+    assert table["Status"].tolist() == ["waiting", "waiting", served.NO_LABEL, served.SCORED]
+    assert table["Forecast"].tolist() == [8.46, 8.46, 8.20, 8.40]
+    assert table["Persistence"].tolist() == [8.62, 8.62, 8.60, 8.70]
+    assert table["Model version"].tolist() == ["9"] * 4
+    # Only a day with a real mean has errors.
+    assert table["Model error"].isna().tolist() == [True, True, True, False]
+    assert table["Model error"].iloc[3] == pytest.approx(0.24)
+    assert table["Persistence error"].iloc[3] == pytest.approx(0.06)
 
 
 @pytest.mark.parametrize("content", [None, "{", '{"report_version": 1}'], ids=["no file", "cut off", "incomplete"])
@@ -214,6 +244,47 @@ def test_without_a_sound_report_the_forecast_is_still_shown(evening, content):
 
     assert app.metric[0].value == "8.5 °C"
     assert "The report about the last forecasts is not available" in texts(app.warning)
+
+
+def test_a_report_that_cannot_be_opened_does_not_hide_the_forecast(evening, monkeypatch, capsys):
+    # For example the bucket refuses only this file. In the first version both were read
+    # together, and the page showed no forecast at all (deep reviews of 22.12.2026).
+    def refused(files: reader.Files) -> None:
+        raise PermissionError("secret-host.internal refused")
+
+    monkeypatch.setattr(reader, "read_report", refused)
+
+    app = evening()
+
+    assert app.metric[0].value == "8.5 °C"
+    assert "The report about the last forecasts is not available" in texts(app.warning)
+    assert not app.error
+    # The reason is in the log, never on the public page.
+    assert "secret-host" not in texts(app.warning) + texts(app.markdown) + texts(app.caption)
+    assert "cannot read the report: PermissionError" in capsys.readouterr().out
+
+
+def test_the_page_says_which_model_versions_made_the_scored_days():
+    # The real case of the first live days: two days of version 8, then version 9.
+    forecasts, report = example()
+    # The table names the version of each day, also of the two days that still wait.
+    assert page.day_table(report, forecasts)["Model version"].tolist() == ["9", "8", "8"]
+    day = report.days[0]
+    assert (day["model_version"], page.made_by(report)) == ("8", "version 8 (1 day)")
+    waiting = day | {"model_version": "9", "label": None}  # not over yet: not scored
+    missing = day | {"model_version": None, "forecast": None}  # no forecast at all
+    report = report._replace(days=[day, day, day | {"model_version": "9"}, waiting, missing])
+    assert page.made_by(report) == "version 8 (2 days), version 9 (1 day)"
+
+
+@pytest.mark.parametrize(("version", "link"), [(None, "[Code](https://github.com/mariamicioni/lake-geneva-temp)"),
+                                               ("abc1234" + "0" * 33, "[Code of this page: abc1234](https://github.com/mariamicioni/lake-geneva-temp/tree/abc1234" + "0" * 33 + ")")])
+def test_the_page_names_the_code_that_is_online(evening, monkeypatch, version, link):
+    # Dockerfile.app writes the commit into APP_VERSION; on a laptop there is none.
+    monkeypatch.delenv("APP_VERSION", raising=False)
+    if version:
+        monkeypatch.setenv("APP_VERSION", version)
+    assert link in texts(evening().caption)
 
 
 def test_a_broken_newest_file_is_said_openly(evening):

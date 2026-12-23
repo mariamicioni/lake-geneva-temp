@@ -59,7 +59,7 @@ class Report(NamedTuple):
     newest_data: str  # the issue day of the newest feature table
     stale: bool  # the table is more than one evening behind
     means: dict[dt.date, float]  # the measured mean of each day
-    days: list[dict]  # the live window: target_day, status, forecast, persistence, label
+    days: list[dict]  # the live window: target_day, status, model_version, forecast, persistence, label
     scored: int  # how many of these days have a measured mean
     mae_model: float | None  # None: no day is scored yet
     mae_persistence: float | None
@@ -170,6 +170,15 @@ def check_layout(version: object, expected: int) -> None:
         raise ValueError(f"layout {version!r}, expected {expected}")
 
 
+def data_name(data: dict) -> str:
+    """The name of a data version: its tag, or the short number of its commit if it has no tag."""
+    # A second version of the same day keeps its commit but gets no tag (tag_data.py). Then
+    # the file says "none", and "data version none" on the page would help nobody (deep
+    # review of 22.12.2026).
+    tag = str(data["data_tag"])
+    return f"commit {str(data['data_commit'])[:7]}" if tag == "none" else tag
+
+
 def parse_forecast(text: str | None, published: dt.datetime) -> Forecast:
     """The forecast file as a Forecast. Raises ValueError if the page cannot trust it."""
     # KeyError and TypeError (a missing or wrong field) become ValueError, so the caller
@@ -184,7 +193,7 @@ def parse_forecast(text: str | None, published: dt.datetime) -> Forecast:
             last_reading=temperature(record["persistence_degC"]),
             model_version=str(record["model"]["version"]),
             part=str(record["model"]["part"]),
-            data_tag=str(record["data"]["data_tag"]),
+            data_tag=data_name(record["data"]),
             published=published,
         )
     except (KeyError, TypeError, AttributeError) as problem:
@@ -233,6 +242,7 @@ def parse_report(text: str) -> Report:
                 {"target_day": dt.date.fromisoformat(day["target_day"]), "status": str(day["status"])}
                 # A day without a forecast or without a real mean has null here (or, if no
                 # day of the window has one, no field at all): both mean "no value".
+                | {"model_version": None if day.get("model_version") is None else str(day["model_version"])}
                 | {name: number(day.get(name)) for name in ("forecast", "persistence", "label")}
                 for day in accuracy["days"]
             ],
