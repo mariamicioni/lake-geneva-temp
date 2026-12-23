@@ -107,11 +107,12 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v10.2.0
         with:
+          version: "0.14.0"  # fixed, not the newest
           enable-cache: true
       - name: Install the exact versions from uv.lock
         run: uv sync --locked --no-dev
       - name: Install DVC
-        run: uv tool install "dvc[gs]==3.67.1"
+        run: uv tool install --exclude-newer 2026-12-23T00:00:00Z "dvc[gs]==3.67.1"
       # The same key as in the job below (written to the machine's temp folder only).
       - name: Give DVC the bucket key
         env:
@@ -190,13 +191,19 @@ jobs:
       #    the dev tools (pytest): the same packages the Docker image will have.
       - uses: astral-sh/setup-uv@v10.2.0
         with:
+          version: "0.14.0"  # fixed, not the newest
           enable-cache: true
       - name: Install the exact versions from uv.lock
         run: uv sync --locked --no-dev
 
-      # 3. DVC as a separate tool (like in the course), with a fixed version.
+      # 3. DVC as a separate tool (like in the course), with a fixed version. The packages
+      #    below it (more than 100) are not in uv.lock. --exclude-newer fixes them too: uv
+      #    takes no package that is newer than this moment, so every run installs the same
+      #    ones. Why: in January 2026 a new release of one small package (pathspec 1.0)
+      #    broke DVC, although nobody had changed DVC itself (DVC issue 10950; review of
+      #    22.12.2026). The same line stands in all jobs and in retrain.yml.
       - name: Install DVC
-        run: uv tool install "dvc[gs]==3.67.1"
+        run: uv tool install --exclude-newer 2026-12-23T00:00:00Z "dvc[gs]==3.67.1"
 
       # 4. The key of the bucket's service account comes from the GitHub secret
       #    GCP_SA_KEY. It is written to a file in the machine's temp folder (deleted
@@ -383,11 +390,12 @@ jobs:
       # is a dev package (the Docker image of the feature pipeline stays without it).
       - uses: astral-sh/setup-uv@v10.2.0
         with:
+          version: "0.14.0"  # fixed, not the newest
           enable-cache: true
       - name: Install the exact versions from uv.lock (with MLflow)
         run: uv sync --locked
       - name: Install DVC
-        run: uv tool install "dvc[gs]==3.67.1"
+        run: uv tool install --exclude-newer 2026-12-23T00:00:00Z "dvc[gs]==3.67.1"
 
       # The bucket key: DVC reads the feature table with it, and the forecast is
       # written with it (GOOGLE_APPLICATION_CREDENTIALS below). In the machine's temp

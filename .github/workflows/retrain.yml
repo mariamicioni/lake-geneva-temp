@@ -80,6 +80,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.2.0
         with:
+          version: "0.14.0"  # fixed, not the newest
           enable-cache: true
       - name: Install the exact versions from uv.lock (with MLflow)
         run: uv sync --locked
@@ -118,14 +119,16 @@ jobs:
       #    group: MLflow is there (it is a training tool, so it is not in the image).
       - uses: astral-sh/setup-uv@v10.2.0
         with:
+          version: "0.14.0"  # fixed, not the newest
           enable-cache: true
       - name: Install the exact versions from uv.lock (with MLflow)
         run: uv sync --locked
 
-      # 3. DVC and the bucket key, as in feature-pipeline.yml: the key comes from the
-      #    secret GCP_SA_KEY into a file in the machine's temp folder, never into Git.
+      # 3. DVC (with fixed packages) and the bucket key, as in feature-pipeline.yml: the
+      #    key comes from the secret GCP_SA_KEY into a file in the machine's temp folder,
+      #    never into Git.
       - name: Install DVC
-        run: uv tool install "dvc[gs]==3.67.1"
+        run: uv tool install --exclude-newer 2026-12-23T00:00:00Z "dvc[gs]==3.67.1"
       - name: Give DVC the bucket key
         env:
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}

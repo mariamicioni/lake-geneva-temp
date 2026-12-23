@@ -138,7 +138,7 @@ uv run --locked pytest
 ```
 Get the data (needs a key of the bucket's service account; the key path stays in `.dvc/config.local`, which is not in Git):
 ```bash
-uv tool install "dvc[gs]==3.67.1"
+uv tool install --exclude-newer 2026-12-23T00:00:00Z "dvc[gs]==3.67.1"   # DVC and the packages below it, as in the workflows
 dvc remote modify --local storage credentialpath <path to the key>
 dvc pull
 ```

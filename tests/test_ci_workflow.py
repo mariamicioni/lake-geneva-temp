@@ -1,5 +1,6 @@
 """Tests for .github/workflows/ci.yml: CI checks the code with ruff before the tests."""
 # How to run: `uv run pytest` (locally) - CI runs the same on every push.
+import re  # checks that a version is a full number like 0.14.0
 import tomllib  # reads pyproject.toml (standard library since Python 3.11)
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import yaml  # PyYAML: reads the workflow the way GitHub reads it (installed wit
 
 ROOT = Path(__file__).parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+ALL_WORKFLOWS = sorted(WORKFLOW.parent.glob("*.yml"))
 
 
 def test_ci_runs_ruff_before_the_tests():
@@ -101,3 +103,35 @@ def test_the_page_image_has_only_the_packages_of_the_page():
     pinned = [{word for word in (ROOT / name).read_text(encoding="utf-8").split() if "@sha256:" in word and "/" not in word.split("@")[0]}
               for name in ("Dockerfile", "Dockerfile.app")]
     assert pinned[0] == pinned[1] and len(pinned[0]) == 1
+
+
+def steps_of(path: Path) -> list[dict]:
+    """All steps of all jobs of a workflow, read as YAML: a commented-out line does not count."""
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    return [step for job in jobs.values() for step in job["steps"]]
+
+
+def test_every_job_uses_the_same_fixed_uv_version():
+    # Without "version", setup-uv takes the newest uv, so the live system could change
+    # although nobody changed the repository (review of 22.12.2026).
+    found = {
+        path.name: [step.get("with", {}).get("version") for step in steps_of(path) if step.get("uses", "").startswith("astral-sh/setup-uv@")]
+        for path in ALL_WORKFLOWS
+    }
+    assert all(found.values())  # every workflow installs uv at least once
+    versions = {version for in_file in found.values() for version in in_file}
+    assert len(versions) == 1, found
+    assert re.fullmatch(r"\d+\.\d+\.\d+", str(versions.pop()))
+
+
+def test_dvc_and_the_packages_below_it_are_fixed_in_every_job():
+    # "dvc==3.67.1" alone fixes only DVC itself. --exclude-newer also fixes the packages
+    # below it, with a full time stamp in UTC (a plain date depends on the clock of the
+    # machine). One and the same line everywhere, also in the README.
+    commands = [
+        step["run"].strip() for path in ALL_WORKFLOWS for step in steps_of(path) if "uv tool install" in step.get("run", "")
+    ]
+    assert len(commands) == 4  # three jobs of the feature pipeline and the retrain
+    assert set(commands) == {commands[0]}
+    assert re.fullmatch(r'uv tool install --exclude-newer \d{4}-\d{2}-\d{2}T00:00:00Z "dvc\[gs\]==\d+\.\d+\.\d+"', commands[0])
+    assert commands[0] in (ROOT / "README.md").read_text(encoding="utf-8")
